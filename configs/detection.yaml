@@ -1,0 +1,79 @@
+detection:
+  # Mock mode remains the deterministic, offline default. Select yolo_world or
+  # yolo_custom explicitly for real inference.
+  active_detector: mock
+  confidence_threshold: 0.50
+  class_thresholds:
+    person: 0.50
+    helmet: 0.35
+    vest: 0.35
+    gloves: 0.30
+    boots: 0.30
+    goggles: 0.30
+    vehicle: 0.45
+    forklift: 0.40
+
+  mock:
+    type: mock
+    enabled: true
+    notes: Deterministic local detector for offline development and tests.
+
+  # Ultralytics downloads these weights on first real-inference use. The prompts
+  # are applied through YOLO-World's set_classes API before prediction.
+  yolo_world:
+    type: yolo_world
+    enabled: true
+    model_path: yolov8s-world.pt
+    allow_model_download: true
+    device: null
+    prompts:
+      - person
+      - hard hat
+      - safety vest
+      - protective gloves
+      - safety boots
+      - safety goggles
+      - forklift
+      - truck
+    required_classes:
+      - person
+      - helmet
+      - vest
+      - gloves
+      - boots
+      - goggles
+      - forklift
+      - vehicle
+
+  # Use this profile for locally supplied PPE-trained Ultralytics weights.
+  yolo_custom:
+    type: yolo
+    enabled: false
+    model_path: models/ppe_detector.pt
+    allow_model_download: false
+    device: null
+    required_classes:
+      - person
+      - helmet
+      - vest
+    class_aliases: {}
+
+tracking:
+  # Explicit offline fallback. Select bytetrack for real tracking.
+  active_tracker: simple_iou
+  simple_iou:
+    type: simple_iou
+    enabled: true
+    iou_threshold: 0.20
+    max_age_frames: 12
+    path_history_size: 120
+  bytetrack:
+    type: bytetrack
+    enabled: true
+    lost_track_buffer: 30
+    frame_rate: 30.0
+    track_activation_threshold: 0.70
+    minimum_consecutive_frames: 2
+    minimum_iou_threshold: 0.10
+    high_conf_det_threshold: 0.60
+    path_history_size: 120

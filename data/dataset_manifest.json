@@ -1,0 +1,95 @@
+{
+  "updated_at": "2026-07-14T01:00:39.572085+00:00",
+  "datasets": [
+    {
+      "slug": "safe-unsafe",
+      "name": "Safe and Unsafe Behaviours",
+      "source": "https://huggingface.co/datasets/Voxel51/Safe_and_Unsafe_Behaviours",
+      "local_path": "data/raw/safe_unsafe_behaviours",
+      "license": "Verify the dataset card before redistribution or training",
+      "expected_files": [
+        "README.md",
+        "data"
+      ],
+      "automatic": true,
+      "notes": "Download not executed.",
+      "status": "dry_run",
+      "requires_auth": false
+    },
+    {
+      "slug": "construction-ppe",
+      "name": "Construction-PPE",
+      "source": "https://docs.ultralytics.com/datasets/detect/construction-ppe/",
+      "local_path": "data/raw/construction_ppe",
+      "license": "AGPL-3.0",
+      "expected_files": [
+        "images/train",
+        "images/val",
+        "labels/train",
+        "labels/val"
+      ],
+      "automatic": true,
+      "notes": "Download not executed.",
+      "status": "dry_run",
+      "requires_auth": false
+    },
+    {
+      "slug": "sh17",
+      "name": "SH17 Dataset",
+      "source": "https://github.com/ahmadmughees/SH17dataset",
+      "local_path": "data/raw/sh17",
+      "license": "CC BY-NC-SA 4.0 plus source-image terms",
+      "expected_files": [
+        "images",
+        "labels",
+        "sh17.yaml"
+      ],
+      "automatic": false,
+      "notes": "Images/labels are distributed through Kaggle and require license review.",
+      "status": "not_downloaded",
+      "requires_auth": true
+    },
+    {
+      "slug": "ipad",
+      "name": "IPAD",
+      "source": "https://ljf1113.github.io/IPAD_VAD/",
+      "local_path": "data/raw/ipad",
+      "license": "Review and accept the publisher's dataset terms",
+      "expected_files": [
+        "README.md"
+      ],
+      "automatic": false,
+      "notes": "Advanced anomaly dataset; not needed for the PPE vertical slice.",
+      "status": "not_downloaded",
+      "requires_auth": false
+    },
+    {
+      "slug": "tomie",
+      "name": "TOMIE",
+      "source": "https://link.springer.com/article/10.1186/s13640-024-00623-6",
+      "local_path": "data/raw/tomie",
+      "license": "Review the paper and dataset distribution terms",
+      "expected_files": [
+        "README.md"
+      ],
+      "automatic": false,
+      "notes": "Tracking/logistics dataset whose distribution must be confirmed manually.",
+      "status": "not_downloaded",
+      "requires_auth": false
+    },
+    {
+      "slug": "roboflow-ppe",
+      "name": "Roboflow Universe PPE Datasets",
+      "source": "https://universe.roboflow.com/browse/manufacturing/ppe",
+      "local_path": "data/raw/roboflow_ppe",
+      "license": "Dataset-specific; must be reviewed before download",
+      "expected_files": [
+        "README.dataset.txt"
+      ],
+      "automatic": false,
+      "notes": "Choose a specific compatible dataset/version before using an API key.",
+      "status": "not_downloaded",
+      "requires_auth": true
+    }
+  ]
+}

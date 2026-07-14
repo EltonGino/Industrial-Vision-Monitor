@@ -1,0 +1,262 @@
+import type {
+  DashboardData,
+  EventRecord,
+  ProcessVideoInput,
+  ProcessingMetrics,
+  RunStatus,
+  ScreenshotRecord,
+  VideoLinks,
+  VideoRun,
+  WorkerProfile,
+} from "../types/api";
+
+const configuredApiBase =
+  import.meta.env.VITE_API_BASE_URL?.trim().replace(/\/$/, "") ?? "";
+
+export class ApiError extends Error {
+  readonly status: number | null;
+
+  constructor(message: string, status: number | null = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+function apiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) {
+    return path;
+  }
+
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  return `${configuredApiBase}${normalizedPath}`;
+}
+
+async function errorMessage(response: Response): Promise<string> {
+  try {
+    const payload = (await response.json()) as {
+      detail?: unknown;
+      error?: unknown;
+      message?: unknown;
+    };
+    const detail = payload.detail ?? payload.error ?? payload.message;
+    if (typeof detail === "string" && detail.trim()) {
+      return detail;
+    }
+    if (Array.isArray(detail)) {
+      const validationMessages = detail.flatMap((item) => {
+        if (!item || typeof item !== "object") return [];
+        const issue = item as { loc?: unknown; msg?: unknown };
+        if (typeof issue.msg !== "string") return [];
+        const field = Array.isArray(issue.loc)
+          ? issue.loc.filter((part) => part !== "body").join(".")
+          : "";
+        return [`${field ? `${field}: ` : ""}${issue.msg}`];
+      });
+      if (validationMessages.length > 0) {
+        return validationMessages.join(" ");
+      }
+    }
+  } catch {
+    // The status text below is more useful than a JSON parse error.
+  }
+  return response.statusText || `Request failed with status ${response.status}`;
+}
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(apiUrl(path), {
+      ...init,
+      headers: { Accept: "application/json", ...init?.headers },
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
+    throw new ApiError(
+      "Unable to reach the processing API. Confirm that the backend is running.",
+    );
+  }
+
+  if (!response.ok) {
+    throw new ApiError(await errorMessage(response), response.status);
+  }
+
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new ApiError(
+      "The API returned an invalid JSON response.",
+      response.status,
+    );
+  }
+}
+
+function normalizeStatus(value: unknown): RunStatus {
+  if (value === "processed") {
+    return "completed";
+  }
+  if (
+    value === "queued" ||
+    value === "processing" ||
+    value === "completed" ||
+    value === "failed"
+  ) {
+    return value;
+  }
+  throw new ApiError(
+    `The API returned an unsupported processing status: ${String(value)}.`,
+  );
+}
+
+function normalizeRun(payload: unknown): VideoRun {
+  if (!payload || typeof payload !== "object") {
+    throw new ApiError("The API returned an invalid run response.");
+  }
+
+  const record = payload as Record<string, unknown>;
+  if (typeof record.video_id !== "string" || !record.video_id.trim()) {
+    throw new ApiError("The API response did not include a video ID.");
+  }
+
+  const links =
+    record.links && typeof record.links === "object"
+      ? (record.links as VideoLinks)
+      : {};
+  return {
+    video_id: record.video_id,
+    status: normalizeStatus(record.status),
+    links,
+    error: typeof record.error === "string" ? record.error : null,
+  };
+}
+
+function resultPath(
+  videoId: string,
+  links: VideoLinks,
+  key: keyof VideoLinks,
+): string {
+  const linkedPath = links[key];
+  if (typeof linkedPath === "string" && linkedPath.trim()) {
+    return linkedPath;
+  }
+  return `/videos/${encodeURIComponent(videoId)}/${key.replace("annotated_video", "annotated-video")}`;
+}
+
+function unwrapArray<T>(
+  payload: unknown,
+  key: "events" | "workers" | "screenshots",
+): T[] {
+  if (Array.isArray(payload)) {
+    return payload as T[];
+  }
+  if (payload && typeof payload === "object") {
+    const value = (payload as Record<string, unknown>)[key];
+    if (Array.isArray(value)) {
+      return value as T[];
+    }
+  }
+  throw new ApiError(`The API returned an invalid ${key} payload.`);
+}
+
+function normalizeScreenshots(payload: unknown): ScreenshotRecord[] {
+  return unwrapArray<Record<string, unknown>>(payload, "screenshots").map(
+    (record, index) => {
+      const url = record.url;
+      const filename = record.filename;
+      if (typeof url !== "string" || !url.trim()) {
+        throw new ApiError(
+          `Screenshot ${index + 1} does not include a browser URL.`,
+        );
+      }
+      return {
+        filename:
+          typeof filename === "string" ? filename : `screenshot-${index + 1}`,
+        event_id: typeof record.event_id === "string" ? record.event_id : null,
+        url: apiUrl(url),
+        size_bytes:
+          typeof record.size_bytes === "number" ? record.size_bytes : 0,
+        event_type:
+          typeof record.event_type === "string" ? record.event_type : null,
+        severity:
+          typeof record.severity === "string"
+            ? (record.severity as ScreenshotRecord["severity"])
+            : null,
+        track_id: typeof record.track_id === "number" ? record.track_id : null,
+        frame: typeof record.frame === "number" ? record.frame : null,
+        time_seconds:
+          typeof record.time_seconds === "number" ? record.time_seconds : null,
+      };
+    },
+  );
+}
+
+export async function checkApiHealth(signal?: AbortSignal): Promise<void> {
+  await requestJson<{ status: string }>("/health", { signal });
+}
+
+export async function processVideo(
+  input: ProcessVideoInput,
+): Promise<VideoRun> {
+  const formData = new FormData();
+  formData.append("file", input.file);
+  formData.append("detector", input.detector);
+  formData.append("tracker", input.tracker);
+  if (input.maxFrames !== undefined) {
+    formData.append("max_frames", String(input.maxFrames));
+  }
+
+  const payload = await requestJson<unknown>("/videos/process", {
+    method: "POST",
+    body: formData,
+  });
+  return normalizeRun(payload);
+}
+
+export async function getVideoRun(
+  videoId: string,
+  signal?: AbortSignal,
+): Promise<VideoRun> {
+  const payload = await requestJson<unknown>(
+    `/videos/${encodeURIComponent(videoId)}`,
+    { signal },
+  );
+  return normalizeRun(payload);
+}
+
+export async function loadDashboardData(
+  videoId: string,
+  links: VideoLinks,
+): Promise<DashboardData> {
+  const [metricsPayload, workersPayload, eventsPayload, screenshotsPayload] =
+    await Promise.all([
+      requestJson<ProcessingMetrics | { metrics: ProcessingMetrics }>(
+        resultPath(videoId, links, "metrics"),
+      ),
+      requestJson<unknown>(resultPath(videoId, links, "workers")),
+      requestJson<unknown>(resultPath(videoId, links, "events")),
+      requestJson<unknown>(resultPath(videoId, links, "screenshots")),
+    ]);
+
+  const metrics =
+    "metrics" in metricsPayload ? metricsPayload.metrics : metricsPayload;
+  if (
+    !metrics ||
+    typeof metrics !== "object" ||
+    typeof metrics.video_id !== "string"
+  ) {
+    throw new ApiError("The API returned an invalid metrics payload.");
+  }
+
+  return {
+    metrics,
+    workers: unwrapArray<WorkerProfile>(workersPayload, "workers"),
+    events: unwrapArray<EventRecord>(eventsPayload, "events"),
+    screenshots: normalizeScreenshots(screenshotsPayload),
+  };
+}
+
+export function annotatedVideoUrl(videoId: string, links: VideoLinks): string {
+  return apiUrl(resultPath(videoId, links, "annotated_video"));
+}

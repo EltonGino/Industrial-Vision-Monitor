@@ -1,0 +1,14 @@
+app:
+  app_name: Industrial Vision Monitor
+  version: 0.1.0
+  api_host: 127.0.0.1
+  api_port: 8000
+  data_raw_dir: data/raw
+  data_processed_dir: data/processed
+  data_samples_dir: data/samples
+  uploads_dir: data/raw/uploads
+  runs_dir: data/processed/runs
+  default_video_id: sample
+  default_detector: mock
+  default_tracker: simple_iou
+  max_upload_mb: 1024

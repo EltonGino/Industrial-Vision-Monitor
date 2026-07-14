@@ -1,0 +1,406 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from src.detection.base import Detection, Detector
+
+CANONICAL_CLASSES = frozenset(
+    {
+        "person",
+        "helmet",
+        "vest",
+        "gloves",
+        "boots",
+        "goggles",
+        "no_helmet",
+        "no_vest",
+        "no_gloves",
+        "no_boots",
+        "no_goggles",
+        "vehicle",
+        "forklift",
+    }
+)
+PPE_CLASSES = frozenset({"helmet", "vest", "gloves", "boots", "goggles"})
+
+
+class YoloDetectorError(RuntimeError):
+    """Base error for actionable YOLO adapter failures."""
+
+
+class YoloDependencyError(YoloDetectorError):
+    """Raised when Ultralytics is unavailable."""
+
+
+class YoloWeightsError(YoloDetectorError):
+    """Raised when configured weights cannot be found or loaded."""
+
+
+class UnsupportedModelClassesError(YoloDetectorError):
+    """Raised when a model does not expose the classes required by the pipeline."""
+
+
+_DEFAULT_CLASS_ALIASES: dict[str, str] = {
+    # People
+    "person": "person",
+    "people": "person",
+    "pedestrian": "person",
+    "worker": "person",
+    "human": "person",
+    # Head protection
+    "helmet": "helmet",
+    "hard hat": "helmet",
+    "hardhat": "helmet",
+    "safety helmet": "helmet",
+    "protective helmet": "helmet",
+    "no helmet": "no_helmet",
+    "without helmet": "no_helmet",
+    "missing helmet": "no_helmet",
+    "no hard hat": "no_helmet",
+    "no hardhat": "no_helmet",
+    # Torso protection
+    "vest": "vest",
+    "safety vest": "vest",
+    "reflective vest": "vest",
+    "hi vis vest": "vest",
+    "high visibility vest": "vest",
+    "no vest": "no_vest",
+    "no safety vest": "no_vest",
+    "without vest": "no_vest",
+    "missing vest": "no_vest",
+    # Hand protection
+    "glove": "gloves",
+    "gloves": "gloves",
+    "safety glove": "gloves",
+    "safety gloves": "gloves",
+    "protective glove": "gloves",
+    "protective gloves": "gloves",
+    "hand gloves": "gloves",
+    "no gloves": "no_gloves",
+    "no safety gloves": "no_gloves",
+    "without gloves": "no_gloves",
+    "missing gloves": "no_gloves",
+    # Foot protection
+    "boot": "boots",
+    "boots": "boots",
+    "safety boot": "boots",
+    "safety boots": "boots",
+    "protective boots": "boots",
+    "work boots": "boots",
+    "safety shoe": "boots",
+    "safety shoes": "boots",
+    "no boots": "no_boots",
+    "no safety boots": "no_boots",
+    "without boots": "no_boots",
+    "missing boots": "no_boots",
+    "no safety shoes": "no_boots",
+    # Eye protection
+    "goggle": "goggles",
+    "goggles": "goggles",
+    "safety goggle": "goggles",
+    "safety goggles": "goggles",
+    "safety glasses": "goggles",
+    "protective eyewear": "goggles",
+    "eye protection": "goggles",
+    "no goggles": "no_goggles",
+    "no safety goggles": "no_goggles",
+    "no goggle": "no_goggles",
+    "without goggles": "no_goggles",
+    "missing goggles": "no_goggles",
+    "no safety glasses": "no_goggles",
+    # Industrial and road vehicles
+    "vehicle": "vehicle",
+    "car": "vehicle",
+    "truck": "vehicle",
+    "van": "vehicle",
+    "bus": "vehicle",
+    "motorcycle": "vehicle",
+    "motorbike": "vehicle",
+    "forklift": "forklift",
+    "fork lift": "forklift",
+    "lift truck": "forklift",
+}
+
+
+class YoloDetector(Detector):
+    """Lazy Ultralytics adapter for closed- and open-vocabulary YOLO models.
+
+    Model construction is deferred until :meth:`detect`, so importing the application
+    remains cheap and mock mode does not require Ultralytics. Only canonical classes used
+    by the pipeline are returned; the original model label is retained in metadata.
+    """
+
+    name = "yolo-detector"
+
+    def __init__(
+        self,
+        model_path: str | Path | None = None,
+        *,
+        confidence_threshold: float = 0.5,
+        class_thresholds: Mapping[str, float] | None = None,
+        class_aliases: Mapping[str, str] | None = None,
+        required_classes: Iterable[str] = ("person",),
+        prompts: Sequence[str] | None = None,
+        classes: Sequence[str] | None = None,
+        device: str | int | None = None,
+        allow_model_download: bool = False,
+        model_factory: Callable[[str], Any] | None = None,
+    ) -> None:
+        self.model_path = str(model_path).strip() if model_path is not None else ""
+        if not self.model_path:
+            raise YoloWeightsError(
+                "No YOLO weights were configured. Set detection.<profile>.model_path to "
+                "an existing .pt file, or enable downloads for an Ultralytics model name."
+            )
+
+        self.confidence_threshold = _validate_threshold(
+            confidence_threshold, "confidence_threshold"
+        )
+        self.class_aliases = _build_aliases(class_aliases)
+        self.class_thresholds = _canonical_thresholds(class_thresholds, self.class_aliases)
+        self.required_classes = frozenset(
+            _canonical_required_class(item, self.class_aliases) for item in required_classes
+        )
+
+        if prompts is not None and classes is not None and tuple(prompts) != tuple(classes):
+            raise ValueError(
+                "Configure only one of 'prompts' or 'classes', not conflicting values."
+            )
+        selected_prompts = prompts if prompts is not None else classes
+        self.prompts = tuple(
+            str(item).strip() for item in selected_prompts or () if str(item).strip()
+        )
+        self.device = device
+        self.allow_model_download = allow_model_download
+        self._model_factory = model_factory
+        self._model: Any | None = None
+        self._validated_model_classes = False
+
+    def detect(self, frame: Any, frame_index: int) -> list[Detection]:
+        model = self._ensure_model()
+        prediction_threshold = min([self.confidence_threshold, *self.class_thresholds.values()])
+        predict_options: dict[str, Any] = {
+            "source": frame,
+            "conf": prediction_threshold,
+            "verbose": False,
+        }
+        if self.device is not None:
+            predict_options["device"] = self.device
+
+        try:
+            results = model.predict(**predict_options)
+        except Exception as exc:
+            raise YoloDetectorError(
+                f"YOLO inference failed for frame {frame_index}: {exc}. Check that the weights "
+                "match the installed Ultralytics version and that the selected device is available."
+            ) from exc
+
+        detections: list[Detection] = []
+        for result in results:
+            names = _normalise_names(
+                getattr(result, "names", None) or getattr(model, "names", None)
+            )
+            if not self._validated_model_classes:
+                self._validate_model_classes(names)
+            detections.extend(self._convert_result(result, names, frame_index))
+        return detections
+
+    def _ensure_model(self) -> Any:
+        if self._model is not None:
+            return self._model
+
+        self._validate_weights_reference()
+        factory = self._model_factory or _import_yolo()
+        try:
+            model = factory(self.model_path)
+        except Exception as exc:
+            raise YoloWeightsError(
+                f"Could not load YOLO weights '{self.model_path}': {exc}. Verify the path/model "
+                "name and ensure the weights are compatible with Ultralytics."
+            ) from exc
+
+        if self.prompts:
+            set_classes = getattr(model, "set_classes", None)
+            if not callable(set_classes):
+                raise UnsupportedModelClassesError(
+                    f"Model '{self.model_path}' does not support open-vocabulary prompts. Use a "
+                    "YOLO-World model or remove classes/prompts and provide custom PPE weights."
+                )
+            try:
+                set_classes(list(self.prompts))
+            except Exception as exc:
+                raise UnsupportedModelClassesError(
+                    f"Could not configure open-vocabulary classes on '{self.model_path}': {exc}."
+                ) from exc
+
+        self._model = model
+        names = _normalise_names(getattr(model, "names", None))
+        if names:
+            self._validate_model_classes(names)
+        return model
+
+    def _validate_weights_reference(self) -> None:
+        if self.allow_model_download:
+            return
+        path = Path(self.model_path).expanduser()
+        if not path.is_file():
+            raise YoloWeightsError(
+                f"YOLO weights were not found at '{path}'. Put the licensed weights at that path, "
+                "update model_path, or set allow_model_download: true for an Ultralytics model "
+                "name."
+            )
+
+    def _validate_model_classes(self, names: Mapping[int, str]) -> None:
+        supported = {
+            canonical
+            for raw_name in names.values()
+            if (canonical := _canonical_name(raw_name, self.class_aliases)) is not None
+        }
+        missing = sorted(self.required_classes - supported)
+        if missing:
+            raw_labels = ", ".join(sorted(set(names.values()))) or "<none>"
+            ppe_hint = (
+                " This model does not provide the required PPE labels; use PPE-trained weights, "
+                "a YOLO-World profile with PPE prompts, or configure matching class_aliases."
+                if self.required_classes.intersection(PPE_CLASSES)
+                else ""
+            )
+            raise UnsupportedModelClassesError(
+                f"Model '{self.model_path}' is missing required canonical classes: "
+                f"{', '.join(missing)}. Model labels: {raw_labels}.{ppe_hint}"
+            )
+        self._validated_model_classes = True
+
+    def _convert_result(
+        self, result: Any, names: Mapping[int, str], frame_index: int
+    ) -> list[Detection]:
+        boxes = getattr(result, "boxes", None)
+        if boxes is None:
+            return []
+
+        xyxy = _as_list(getattr(boxes, "xyxy", None))
+        confidences = _as_list(getattr(boxes, "conf", None))
+        class_ids = _as_list(getattr(boxes, "cls", None))
+        if not (len(xyxy) == len(confidences) == len(class_ids)):
+            raise YoloDetectorError(
+                "Ultralytics returned inconsistent box, confidence, and class arrays. "
+                "Check the installed Ultralytics version."
+            )
+
+        detections: list[Detection] = []
+        for raw_bbox, raw_confidence, raw_class_id in zip(
+            xyxy, confidences, class_ids, strict=True
+        ):
+            class_id = int(raw_class_id)
+            raw_name = names.get(class_id, str(class_id))
+            canonical = _canonical_name(raw_name, self.class_aliases)
+            if canonical is None:
+                continue
+            confidence = float(raw_confidence)
+            threshold = self.class_thresholds.get(canonical, self.confidence_threshold)
+            if confidence < threshold:
+                continue
+            if len(raw_bbox) != 4:
+                raise YoloDetectorError(
+                    f"Ultralytics returned a non-xyxy bounding box for class '{raw_name}'."
+                )
+            bbox = [int(round(float(coordinate))) for coordinate in raw_bbox]
+            detections.append(
+                Detection(
+                    class_name=canonical,
+                    confidence=confidence,
+                    bbox=bbox,
+                    metadata={
+                        "detector": self.name,
+                        "frame_index": frame_index,
+                        "raw_class_id": class_id,
+                        "raw_class_name": raw_name,
+                    },
+                )
+            )
+        return detections
+
+
+def _import_yolo() -> Callable[[str], Any]:
+    try:
+        from ultralytics import YOLO
+    except ImportError as exc:  # pragma: no cover - depends on optional runtime package
+        raise YoloDependencyError(
+            "Ultralytics is required for YOLO detection. Install the project requirements "
+            "or run `pip install ultralytics`, then retry."
+        ) from exc
+    return YOLO
+
+
+def _normalise_names(names: Any) -> dict[int, str]:
+    if isinstance(names, Mapping):
+        return {int(class_id): str(name) for class_id, name in names.items()}
+    if isinstance(names, Sequence) and not isinstance(names, str | bytes):
+        return {class_id: str(name) for class_id, name in enumerate(names)}
+    return {}
+
+
+def _as_list(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    cpu = getattr(value, "cpu", None)
+    if callable(cpu):
+        value = cpu()
+    tolist = getattr(value, "tolist", None)
+    if callable(tolist):
+        return list(tolist())
+    return list(value)
+
+
+def _normalise_label(value: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", value.casefold()).split())
+
+
+def _build_aliases(custom_aliases: Mapping[str, str] | None) -> dict[str, str]:
+    aliases = dict(_DEFAULT_CLASS_ALIASES)
+    for raw_name, canonical_name in (custom_aliases or {}).items():
+        normalised_canonical = _normalise_label(str(canonical_name))
+        canonical = _DEFAULT_CLASS_ALIASES.get(normalised_canonical, normalised_canonical)
+        if canonical not in CANONICAL_CLASSES:
+            raise ValueError(
+                f"class_aliases target '{canonical_name}' is not canonical. Expected one of: "
+                f"{', '.join(sorted(CANONICAL_CLASSES))}."
+            )
+        aliases[_normalise_label(str(raw_name))] = canonical
+    return aliases
+
+
+def _canonical_name(raw_name: str, aliases: Mapping[str, str]) -> str | None:
+    return aliases.get(_normalise_label(raw_name))
+
+
+def _canonical_required_class(raw_name: str, aliases: Mapping[str, str]) -> str:
+    canonical = _canonical_name(str(raw_name), aliases)
+    if canonical is None:
+        raise ValueError(
+            f"Required class '{raw_name}' is not recognised. Use a canonical class name or add "
+            "a class_aliases entry."
+        )
+    return canonical
+
+
+def _canonical_thresholds(
+    thresholds: Mapping[str, float] | None, aliases: Mapping[str, str]
+) -> dict[str, float]:
+    canonical_thresholds: dict[str, float] = {}
+    for raw_name, raw_threshold in (thresholds or {}).items():
+        canonical = _canonical_required_class(str(raw_name), aliases)
+        canonical_thresholds[canonical] = _validate_threshold(
+            raw_threshold, f"class_thresholds.{raw_name}"
+        )
+    return canonical_thresholds
+
+
+def _validate_threshold(value: float, name: str) -> float:
+    threshold = float(value)
+    if not 0.0 <= threshold <= 1.0:
+        raise ValueError(f"{name} must be between 0 and 1, got {value!r}.")
+    return threshold

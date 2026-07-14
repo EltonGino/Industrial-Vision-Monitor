@@ -1,0 +1,25 @@
+zones:
+  - name: loading_area
+    type: restricted
+    dwell_threshold_frames: 180
+    congestion_threshold: 4
+    congestion_cooldown_frames: 120
+    polygon:
+      - [100, 200]
+      - [500, 200]
+      - [500, 600]
+      - [100, 600]
+  - name: forklift_lane
+    type: caution
+    dwell_threshold_frames: 240
+    congestion_threshold: 5
+    congestion_cooldown_frames: 120
+    polygon:
+      - [600, 150]
+      - [1100, 150]
+      - [1100, 700]
+      - [600, 700]
+
+proximity:
+  distance_threshold_px: 120
+  alert_cooldown_frames: 60

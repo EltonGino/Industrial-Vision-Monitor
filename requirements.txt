@@ -1,0 +1,18 @@
+fastapi==0.139.0
+uvicorn[standard]==0.35.0
+pydantic==2.13.4
+PyYAML==6.0.2
+numpy==2.2.6
+opencv-python==5.0.0.93
+pytest==8.4.1
+httpx==0.28.1
+httpx2==2.5.0
+ruff==0.12.3
+python-multipart==0.0.32
+ultralytics==8.4.95
+# YOLO-World text prompts require Ultralytics' CLIP fork. Pin the same commit
+# Ultralytics resolves so first inference never mutates the environment.
+clip @ git+https://github.com/ultralytics/CLIP.git@0fa238b2ba553fe76dc158348d8e34625e3e2470
+supervision==0.29.1
+trackers==2.5.0.post0
+huggingface-hub==1.23.0
