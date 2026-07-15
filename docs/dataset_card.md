@@ -6,14 +6,14 @@ Industrial Vision Monitor does not bundle third-party training datasets. The che
 
 `data/dataset_manifest.json` is the source-of-record for the last dataset automation run. At the implementation handoff, automatic sources had been dry-run only; no dataset should be assumed present without checking the manifest and filesystem.
 
-| Slug | Intended role | Acquisition | License/action boundary |
-| --- | --- | --- | --- |
-| `safe-unsafe` | Industrial video pipeline validation | Automatic Hugging Face snapshot | Verify the live dataset card before redistribution or training |
-| `construction-ppe` | PPE detection training/evaluation baseline | Automatic fixed Ultralytics asset archive | Listed by the source as AGPL-3.0; verify before use |
-| `sh17` | Broader PPE classes | Manual Kaggle/source workflow | CC BY-NC-SA 4.0 plus source-image terms; non-commercial restriction matters |
-| `ipad` | Future anomaly evaluation | Manual publisher access | Review and accept publisher terms |
-| `tomie` | Future tracking/logistics study | Manual publisher verification | Confirm distribution and usage terms |
-| `roboflow-ppe` | Optional named PPE dataset/version | Manual selection/export | License is dataset-specific; record exact project/version |
+| Slug               | Intended role                              | Acquisition                               | License/action boundary                                                     |
+| ------------------ | ------------------------------------------ | ----------------------------------------- | --------------------------------------------------------------------------- |
+| `safe-unsafe`      | Industrial video pipeline validation       | Automatic Hugging Face snapshot           | Verify the live dataset card before redistribution or training              |
+| `construction-ppe` | PPE detection training/evaluation baseline | Automatic fixed Ultralytics asset archive | Listed by the source as AGPL-3.0; verify before use                         |
+| `sh17`             | Broader PPE classes                        | Manual Kaggle/source workflow             | CC BY-NC-SA 4.0 plus source-image terms; non-commercial restriction matters |
+| `ipad`             | Future anomaly evaluation                  | Manual publisher access                   | Review and accept publisher terms                                           |
+| `tomie`            | Future tracking/logistics study            | Manual publisher verification             | Confirm distribution and usage terms                                        |
+| `roboflow-ppe`     | Optional named PPE dataset/version         | Manual selection/export                   | License is dataset-specific; record exact project/version                   |
 
 Links, expected folders, expected files, status, and notes for each source are recorded in the manifest and in `scripts/download_datasets.py`.
 
@@ -70,6 +70,8 @@ External failures produce a failed manifest entry and nonzero exit status; they 
 - IPAD and TOMIE require publisher-specific review and are not needed for the current PPE vertical slice.
 
 ## Evaluation protocol required in QA
+
+The repository provides a narrow manual person-box workflow in [Person detection evaluation](evaluation.md). It can extract selected frames and report count metrics, but it does not supply representative annotations or replace the broader protocol below.
 
 Before any performance claim, freeze and record:
 

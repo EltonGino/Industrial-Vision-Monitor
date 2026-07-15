@@ -24,6 +24,12 @@ class TrackerName(str, Enum):
         return self.value
 
 
+class PersonPresetName(str, Enum):
+    FAST = "fast"
+    BALANCED = "balanced"
+    ACCURACY = "accuracy"
+
+
 class ProcessingStatus(str, Enum):
     QUEUED = "queued"
     PROCESSING = "processing"
@@ -38,6 +44,7 @@ class VideoLinks(BaseModel):
     metrics: str
     screenshots: str
     annotated_video: str
+    detection_diagnostics: str
 
 
 class ProcessVideoResponse(BaseModel):
@@ -53,6 +60,7 @@ class VideoStatusResponse(BaseModel):
     detector: str | None = None
     tracker: str | None = None
     max_frames: int | None = None
+    processing_options: dict[str, Any] = Field(default_factory=dict)
     upload_size_bytes: int = Field(ge=1)
     created_at: datetime
     updated_at: datetime
@@ -73,6 +81,10 @@ class WorkersResponse(BaseModel):
 
 class MetricsResponse(RootModel[dict[str, Any]]):
     """Run metrics remain a plain JSON object while the pipeline schema evolves."""
+
+
+class DetectionDiagnosticsResponse(RootModel[dict[str, Any]]):
+    """Optional bounded diagnostics artifact for a completed processing run."""
 
 
 class ScreenshotMetadata(BaseModel):

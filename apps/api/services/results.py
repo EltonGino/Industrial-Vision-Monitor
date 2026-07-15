@@ -41,6 +41,7 @@ def video_links(video_id: str) -> VideoLinks:
         metrics=f"{base}/metrics",
         screenshots=f"{base}/screenshots",
         annotated_video=f"{base}/annotated-video",
+        detection_diagnostics=f"{base}/detection-diagnostics",
     )
 
 
@@ -53,6 +54,7 @@ def video_summary(repository: LocalResultsRepository, video_id: str) -> dict[str
         "detector",
         "tracker",
         "max_frames",
+        "processing_options",
         "upload_size_bytes",
         "created_at",
         "updated_at",
@@ -80,6 +82,13 @@ def workers_payload(repository: LocalResultsRepository, video_id: str) -> dict[s
 def metrics_payload(repository: LocalResultsRepository, video_id: str) -> dict[str, Any]:
     ensure_results_ready(repository, video_id)
     return repository.read_json_artifact(video_id, "metrics")
+
+
+def detection_diagnostics_payload(
+    repository: LocalResultsRepository, video_id: str
+) -> dict[str, Any]:
+    ensure_results_ready(repository, video_id)
+    return repository.read_json_artifact(video_id, "detection_diagnostics")
 
 
 def screenshots_payload(repository: LocalResultsRepository, video_id: str) -> dict[str, Any]:

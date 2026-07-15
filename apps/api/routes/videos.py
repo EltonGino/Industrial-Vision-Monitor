@@ -6,9 +6,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from fastapi.responses import FileResponse
 
 from apps.api.schemas.video import (
+    DetectionDiagnosticsResponse,
     DetectorName,
     EventsResponse,
     MetricsResponse,
+    PersonPresetName,
     ProcessVideoResponse,
     ScreenshotsResponse,
     TrackerName,
@@ -25,6 +27,7 @@ from apps.api.services.processing import (
 )
 from apps.api.services.results import (
     ResultsNotReadyError,
+    detection_diagnostics_payload,
     ensure_results_ready,
     events_payload,
     get_results_repository,
@@ -58,6 +61,14 @@ async def process_video_endpoint(
     detector: Annotated[DetectorName | None, Form()] = None,
     tracker: Annotated[TrackerName | None, Form()] = None,
     max_frames: Annotated[int | None, Form(ge=1, le=MAX_FRAMES)] = None,
+    person_preset: Annotated[PersonPresetName | None, Form()] = None,
+    person_confidence: Annotated[float | None, Form(ge=0.0, le=1.0)] = None,
+    person_image_size: Annotated[int | None, Form(ge=320, le=4096)] = None,
+    enable_tiled_person_detection: Annotated[bool | None, Form()] = None,
+    tile_size: Annotated[int | None, Form(ge=128, le=4096)] = None,
+    tile_overlap: Annotated[float | None, Form(ge=0.0, le=0.9)] = None,
+    enable_detection_diagnostics: Annotated[bool, Form()] = False,
+    diagnostic_frame: Annotated[int | None, Form(ge=0, lt=MAX_FRAMES)] = None,
 ) -> ProcessVideoResponse:
     try:
         suffix = video_extension(file.filename)
@@ -68,6 +79,20 @@ async def process_video_endpoint(
     video_id = repository.generate_video_id()
     canonical_tracker = tracker.canonical if tracker is not None else None
     detector_name = detector.value if detector is not None else None
+    processing_options = {
+        key: value
+        for key, value in {
+            "person_preset": person_preset.value if person_preset is not None else None,
+            "person_confidence": person_confidence,
+            "person_image_size": person_image_size,
+            "enable_tiled_person_detection": enable_tiled_person_detection,
+            "tile_size": tile_size,
+            "tile_overlap": tile_overlap,
+            "enable_detection_diagnostics": enable_detection_diagnostics or None,
+            "diagnostic_frame": diagnostic_frame,
+        }.items()
+        if value is not None
+    }
     try:
         stored_path, size = await store_uploaded_video(repository, video_id, suffix, file)
         repository.create_run(
@@ -79,6 +104,7 @@ async def process_video_endpoint(
             detector=detector_name,
             tracker=canonical_tracker,
             max_frames=max_frames,
+            processing_options=processing_options,
         )
     except UploadTooLargeError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
@@ -97,6 +123,7 @@ async def process_video_endpoint(
         detector_name=detector_name,
         tracker_name=canonical_tracker,
         max_frames=max_frames,
+        processing_options=processing_options,
     )
     return ProcessVideoResponse(
         video_id=video_id,
@@ -127,6 +154,19 @@ def get_video_events(video_id: str, repository: RepositoryDependency) -> dict[st
 def get_video_metrics(video_id: str, repository: RepositoryDependency) -> dict[str, object]:
     try:
         return metrics_payload(repository, video_id)
+    except ResultsNotReadyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RepositoryError as exc:
+        _raise_repository_http_error(exc)
+
+
+@router.get(
+    "/{video_id}/detection-diagnostics",
+    response_model=DetectionDiagnosticsResponse,
+)
+def get_detection_diagnostics(video_id: str, repository: RepositoryDependency) -> dict[str, object]:
+    try:
+        return detection_diagnostics_payload(repository, video_id)
     except ResultsNotReadyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RepositoryError as exc:

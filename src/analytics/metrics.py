@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -23,6 +24,8 @@ class ProcessingMetrics(BaseModel):
     detection_fps: float = Field(ge=0.0)
     detector: str
     tracker: str
+    confirmed_track_ids_total: int = Field(ge=0)
+    peak_confirmed_tracks: int = Field(ge=0)
     workers_detected: int
     total_workers_detected: int
     events_total: int
@@ -31,6 +34,7 @@ class ProcessingMetrics(BaseModel):
     severity_counts: dict[str, int]
     ppe_status_counts: dict[str, int]
     event_type_counts: dict[str, int]
+    person_detection: dict[str, Any] | None = None
     notes: list[str] = Field(default_factory=list)
 
 
@@ -48,6 +52,8 @@ def summarize_metrics(
     tracker: str,
     workers: list[WorkerProfile],
     events: list[Event],
+    peak_confirmed_tracks: int | None = None,
+    person_detection: dict[str, Any] | None = None,
     notes: list[str] | None = None,
 ) -> ProcessingMetrics:
     severity_counts = Counter(str(event.severity.value) for event in events)
@@ -64,6 +70,18 @@ def summarize_metrics(
         severity: severity_counts.get(severity, 0)
         for severity in ("critical", "high", "medium", "low")
     }
+    confirmed_track_ids_total = len(workers)
+    resolved_peak = (
+        confirmed_track_ids_total
+        if peak_confirmed_tracks is None
+        else int(peak_confirmed_tracks)
+    )
+    if resolved_peak < 0:
+        raise ValueError("peak_confirmed_tracks must be non-negative")
+    if resolved_peak > confirmed_track_ids_total:
+        raise ValueError(
+            "peak_confirmed_tracks cannot exceed confirmed_track_ids_total"
+        )
     return ProcessingMetrics(
         video_id=video_id,
         input_path=input_path,
@@ -79,13 +97,18 @@ def summarize_metrics(
         detection_fps=detection_fps,
         detector=detector,
         tracker=tracker,
-        workers_detected=len(workers),
-        total_workers_detected=len(workers),
+        confirmed_track_ids_total=confirmed_track_ids_total,
+        peak_confirmed_tracks=resolved_peak,
+        # Compatibility aliases. These values count confirmed tracker IDs, not
+        # re-identified physical people.
+        workers_detected=confirmed_track_ids_total,
+        total_workers_detected=confirmed_track_ids_total,
         events_total=len(events),
         total_events=len(events),
         alerts_by_severity=alerts_by_severity,
         severity_counts=dict(severity_counts),
         ppe_status_counts=dict(ppe_status_counts),
         event_type_counts=dict(event_type_counts),
+        person_detection=person_detection,
         notes=notes or [],
     )

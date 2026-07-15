@@ -14,18 +14,22 @@ export function WorkerPpeCards({ workers, hasRun }: WorkerPpeCardsProps) {
     <section className="panel worker-panel" aria-labelledby="workers-title">
       <div className="section-heading">
         <div>
-          <p className="eyebrow">Worker profiles</p>
+          <p className="eyebrow">Confirmed track profiles</p>
           <h2 id="workers-title">PPE compliance</h2>
         </div>
         <span className="count-badge">{workers.length}</span>
       </div>
+      <p className="worker-profile-note">
+        Profiles are tracker IDs, not unique identities. A person can receive a
+        new profile after tracking is lost.
+      </p>
       {workers.length > 0 ? (
         <div className="worker-list">
           {workers.map((worker) => (
             <article className="worker-card" key={worker.track_id}>
               <header>
                 <div>
-                  <strong>Worker #{worker.track_id}</strong>
+                  <strong>Worker track #{worker.track_id}</strong>
                   <span>
                     Frames {worker.first_seen_frame.toLocaleString()}–
                     {worker.last_seen_frame.toLocaleString()}
@@ -59,13 +63,13 @@ export function WorkerPpeCards({ workers, hasRun }: WorkerPpeCardsProps) {
           <UserRoundSearch size={28} aria-hidden="true" />
           <strong>
             {hasRun
-              ? "No workers were detected"
-              : "Worker profiles will appear here"}
+              ? "No worker tracks were confirmed"
+              : "Worker track profiles will appear here"}
           </strong>
           <span>
             {hasRun
-              ? "This run did not produce any tracked worker profiles."
-              : "Complete a video run to inspect PPE by worker."}
+              ? "This run did not produce any confirmed worker track profiles."
+              : "Complete a video run to inspect PPE by worker track."}
           </span>
         </div>
       )}

@@ -1,7 +1,11 @@
 SHELL := /bin/bash
 PYTHON_BIN := $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; else echo python3; fi)
 
-.PHONY: setup verify download-datasets dataset-dry-run download-samples check-dataset-access run-api run-web build-web process-sample test lint format check
+.PHONY: setup verify download-datasets dataset-dry-run download-samples check-dataset-access run-api run-web build-web process-sample extract-person-evaluation-frames evaluate-person-detection benchmark-person-detection test lint format check
+
+PERSON_EXTRACT_ARGS ?=
+PERSON_EVAL_ARGS ?=
+PERSON_BENCHMARK_ARGS ?=
 
 setup:
 	bash scripts/setup_env.sh
@@ -37,6 +41,15 @@ process-sample: download-samples
 		--video-id sample \
 		--detector mock \
 		--tracker simple_iou
+
+extract-person-evaluation-frames:
+	$(PYTHON_BIN) scripts/extract_person_evaluation_frames.py $(PERSON_EXTRACT_ARGS)
+
+evaluate-person-detection:
+	$(PYTHON_BIN) scripts/evaluate_person_detection.py $(PERSON_EVAL_ARGS)
+
+benchmark-person-detection:
+	$(PYTHON_BIN) scripts/benchmark_person_detection.py $(PERSON_BENCHMARK_ARGS)
 
 test:
 	$(PYTHON_BIN) -m pytest

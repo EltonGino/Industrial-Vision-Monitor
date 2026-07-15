@@ -4,14 +4,23 @@ import argparse
 import copy
 import math
 import time
-from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from src.analytics.metrics import summarize_metrics
-from src.detection import detector_from_config
-from src.detection.base import Detector
+from src.detection import (
+    Detection,
+    Detector,
+    PersonConfigOverrides,
+    PersonDetectionPipeline,
+    PersonPipelineResult,
+    RejectedDetection,
+    detector_from_config,
+    person_pipeline_from_config,
+)
+from src.diagnostics import DetectionDiagnosticsCollector, DiagnosticsOptions
 from src.events.exporter import model_dump, write_events, write_json
 from src.events.schemas import Event, EventSeverity
 from src.ppe.association import PPEAssociator
@@ -22,6 +31,7 @@ from src.rules.proximity import VEHICLE_CLASSES, ProximityRuleEvaluator
 from src.rules.zones import ZoneRuleEvaluator
 from src.tracking import tracker_from_config
 from src.tracking.base import Tracker
+from src.tracking.lifecycle import TrackLifecycleManager
 from src.utils.config import (
     load_ppe_rules_config,
     load_yaml,
@@ -58,7 +68,18 @@ def process_video(
     synthetic: bool = False,
     input_metadata_path: Path | None = None,
     log_path: Path | None = None,
+    detection_diagnostics_path: Path | None = None,
     progress_callback: ProgressCallback | None = None,
+    person_preset: str | None = None,
+    person_confidence: float | None = None,
+    person_image_size: int | None = None,
+    enable_tiled_person_detection: bool | None = None,
+    tile_size: int | None = None,
+    tile_overlap: float | None = None,
+    enable_detection_diagnostics: bool = False,
+    diagnostic_frame: int | list[int] | tuple[int, ...] | None = None,
+    diagnostic_every_n: int | None = None,
+    diagnostics_max_records: int = 100,
 ) -> dict[str, object]:
     """Process one video into isolated, structured safety-analysis artifacts.
 
@@ -68,6 +89,15 @@ def process_video(
 
     if max_frames is not None and max_frames < 1:
         raise ValueError("max_frames must be at least 1 when provided")
+    _validate_person_cli_options(
+        person_confidence=person_confidence,
+        person_image_size=person_image_size,
+        tile_size=tile_size,
+        tile_overlap=tile_overlap,
+        diagnostic_frame=diagnostic_frame,
+        diagnostic_every_n=diagnostic_every_n,
+        diagnostics_max_records=diagnostics_max_records,
+    )
     ensure_required_directories()
     input_path = Path(input_path)
     output_path = Path(output_path)
@@ -75,10 +105,32 @@ def process_video(
     workers_path = Path(workers_path)
     metrics_path = Path(metrics_path)
     screenshots_dir = Path(screenshots_dir) if screenshots_dir is not None else None
+    detection_diagnostics_path = (
+        Path(detection_diagnostics_path) if detection_diagnostics_path is not None else None
+    )
+    if enable_detection_diagnostics and detection_diagnostics_path is None:
+        detection_diagnostics_path = metrics_path.with_name("detection_diagnostics.json")
 
     frame_source = _FrameSource(input_path, max_frames=max_frames, synthetic=synthetic)
-    detector = _build_detector(detector_name)
-    tracker = _build_tracker(tracker_name, source_fps=frame_source.fps)
+    detection_document = load_yaml(project_path("configs", "detection.yaml"))
+    detector = _build_detector(detector_name, document=detection_document)
+    person_pipeline = _build_person_pipeline(
+        detection_document,
+        detector=detector,
+        preset=person_preset,
+        person_confidence=person_confidence,
+        person_image_size=person_image_size,
+        enable_tiled=enable_tiled_person_detection,
+        tile_size=tile_size,
+        tile_overlap=tile_overlap,
+    )
+    tracker = _build_tracker(
+        tracker_name,
+        source_fps=frame_source.fps,
+        person_confidence_threshold=person_pipeline.config.confidence_threshold,
+        document=detection_document,
+    )
+    track_lifecycle = _build_track_lifecycle(detection_document)
     rules_config = load_ppe_rules_config()
     associator = PPEAssociator(
         required_items=tuple(rules_config.required_items),
@@ -94,6 +146,21 @@ def process_video(
     rule_engine = _build_rule_engine()
 
     resolved_video_id = video_id or input_path.stem or "sample"
+    diagnostic_frames = _normalise_diagnostic_frames(diagnostic_frame)
+    diagnostics = DetectionDiagnosticsCollector(
+        video_id=resolved_video_id,
+        options=DiagnosticsOptions(
+            enabled=enable_detection_diagnostics,
+            selected_frames=frozenset(diagnostic_frames),
+            every_n_frames=diagnostic_every_n,
+            max_records=diagnostics_max_records,
+        ),
+        tiled_inference_enabled=person_pipeline.config.tiling.enabled,
+        effective_config=person_pipeline.config.as_dict(),
+        confidence_rejections_available=enable_detection_diagnostics,
+    )
+    if detection_diagnostics_path is not None and not enable_detection_diagnostics:
+        detection_diagnostics_path.unlink(missing_ok=True)
     writer = create_video_writer(
         output_path,
         frame_source.fps,
@@ -115,9 +182,11 @@ def process_video(
         input_path=input_path,
         frame_source=frame_source,
         detector=detector,
+        person_pipeline=person_pipeline,
         tracker=tracker,
         max_frames=max_frames,
         synthetic=synthetic,
+        diagnostics=diagnostics.options,
     )
 
     events: list[Event] = []
@@ -129,14 +198,67 @@ def process_video(
     detection_seconds = 0.0
     frame_count = 0
     last_frame_index = 0
+    peak_confirmed_tracks = 0
 
     try:
         for frame_index, frame in frame_source.frames():
             last_frame_index = frame_index
             detection_started = time.perf_counter()
-            detections = detector.detect(frame, frame_index)
+            person_result = person_pipeline.detect_detailed(
+                frame,
+                frame_index,
+                collect_confidence_rejections=enable_detection_diagnostics,
+            )
+            if _person_result_contains_complete_object_output(
+                detector, person_pipeline, person_result
+            ):
+                detections = list(person_result.detections)
+            else:
+                object_detections = _detect_objects(detector, frame, frame_index)
+                detections = [
+                    *person_result.person_detections,
+                    *(item for item in object_detections if item.class_name != "person"),
+                ]
             detection_seconds += time.perf_counter() - detection_started
-            tracks = tracker.update(detections, frame_index)
+            tracker_detections = list(person_result.person_detections)
+            backend_tracks = tracker.update(tracker_detections, frame_index)
+            lifecycle = track_lifecycle.update(backend_tracks, frame_index)
+            tracks = list(lifecycle.confirmed)
+            peak_confirmed_tracks = max(peak_confirmed_tracks, len(tracks))
+            annotation_tracks = (
+                list(lifecycle.all_visible) if enable_detection_diagnostics else tracks
+            )
+
+            accepted_before_fusion = tuple(
+                detection
+                for pass_result in person_result.pass_results
+                for detection in pass_result.accepted
+            )
+            rejected_people = _rejection_detections(person_result.rejected)
+            confidence_rejected = _rejection_detections(
+                person_result.rejected,
+                reasons={"confidence_below_threshold"},
+            )
+            tile_boundary_rejected = _rejection_detections(
+                person_result.rejected,
+                reasons={"tile_internal_boundary"},
+            )
+            fusion_removed = _rejection_detections(person_result.fusion_removed)
+            diagnostics.observe(
+                frame_index=frame_index,
+                raw_detections=(*accepted_before_fusion, *rejected_people),
+                accepted_before_fusion=accepted_before_fusion,
+                rejected_by_confidence=confidence_rejected,
+                rejected_by_internal_tile_boundary=tile_boundary_rejected,
+                removed_by_fusion=fusion_removed,
+                tracker_detections=tracker_detections,
+                tentative_tracks=lifecycle.tentative,
+                confirmed_tracks=lifecycle.confirmed,
+                expired_tracks=lifecycle.expired,
+                tentative_tracks_created=lifecycle.newly_created,
+                confirmed_tracks_created=lifecycle.newly_confirmed,
+                timings=_person_timing_groups(person_result),
+            )
             all_associations = associator.associate_all(
                 tracks,
                 detections,
@@ -264,11 +386,13 @@ def process_video(
             annotated = annotate_frame(
                 frame,
                 frame_index=frame_index,
-                tracks=tracks,
+                tracks=annotation_tracks,
                 profiles=profile_by_track,
                 detections=detections,
                 zones=rule_engine.zone_evaluator.zones,
                 processing_fps=(frame_count + 1) / elapsed,
+                diagnostics_enabled=enable_detection_diagnostics,
+                small_person_height_px=rules_config.min_person_height_px,
             )
             writer.write(annotated)
             if screenshots_dir is not None:
@@ -299,6 +423,7 @@ def process_video(
     )
 
     elapsed = time.perf_counter() - started_at
+    person_detection_summary = diagnostics.summary()
     metrics = summarize_metrics(
         video_id=resolved_video_id,
         input_path=str(input_path),
@@ -312,6 +437,13 @@ def process_video(
         tracker=tracker.name,
         workers=workers,
         events=events,
+        peak_confirmed_tracks=peak_confirmed_tracks,
+        person_detection=person_detection_summary,
+        notes=_processing_notes(
+            detector=detector,
+            person_result=person_result,
+            diagnostics_enabled=enable_detection_diagnostics,
+        ),
     )
 
     write_events(events_path, events)
@@ -320,6 +452,8 @@ def process_video(
         {"video_id": resolved_video_id, "workers": [model_dump(worker) for worker in workers]},
     )
     write_json(metrics_path, model_dump(metrics))
+    if enable_detection_diagnostics and detection_diagnostics_path is not None:
+        write_json(detection_diagnostics_path, diagnostics.artifact())
     _write_processing_log(
         log_path,
         video_id=resolved_video_id,
@@ -338,6 +472,11 @@ def process_video(
         "metrics_path": str(metrics_path),
         "annotated_video_path": str(output_path),
         "screenshots_path": str(screenshots_dir) if screenshots_dir is not None else None,
+        "detection_diagnostics_path": (
+            str(detection_diagnostics_path)
+            if enable_detection_diagnostics and detection_diagnostics_path is not None
+            else None
+        ),
         "events": len(events),
         "workers": len(workers),
         "frames": frame_count,
@@ -420,8 +559,12 @@ class _FrameSource:
             self.capture.release()
 
 
-def _build_detector(detector_name: str | None) -> Detector:
-    config = load_yaml(project_path("configs", "detection.yaml"))
+def _build_detector(
+    detector_name: str | None,
+    *,
+    document: Mapping[str, Any] | None = None,
+) -> Detector:
+    config = document or load_yaml(project_path("configs", "detection.yaml"))
     section = copy.deepcopy(config.get("detection", {}))
     if not isinstance(section, dict):
         raise ValueError("configs/detection.yaml must contain a detection mapping")
@@ -434,8 +577,42 @@ def _build_detector(detector_name: str | None) -> Detector:
     return detector_from_config({"detection": section})
 
 
-def _build_tracker(tracker_name: str | None, *, source_fps: float) -> Tracker:
-    config = load_yaml(project_path("configs", "detection.yaml"))
+def _build_person_pipeline(
+    document: Mapping[str, Any],
+    *,
+    detector: Detector,
+    preset: str | None,
+    person_confidence: float | None,
+    person_image_size: int | None,
+    enable_tiled: bool | None,
+    tile_size: int | None,
+    tile_overlap: float | None,
+) -> PersonDetectionPipeline:
+    is_mock = detector.name == "mock-detector"
+    overrides = PersonConfigOverrides(
+        confidence_threshold=person_confidence,
+        image_size=person_image_size,
+        tile_enabled=False if is_mock else enable_tiled,
+        tile_size=tile_size,
+        tile_overlap=tile_overlap,
+        roi_enabled=False if is_mock else None,
+    )
+    return person_pipeline_from_config(
+        document,
+        preset=preset,
+        overrides=overrides,
+        detector_override=detector if is_mock else None,
+    )
+
+
+def _build_tracker(
+    tracker_name: str | None,
+    *,
+    source_fps: float,
+    person_confidence_threshold: float,
+    document: Mapping[str, Any] | None = None,
+) -> Tracker:
+    config = document or load_yaml(project_path("configs", "detection.yaml"))
     section = copy.deepcopy(config.get("tracking", {}))
     if not isinstance(section, dict):
         raise ValueError("configs/detection.yaml must contain a tracking mapping")
@@ -445,7 +622,134 @@ def _build_tracker(tracker_name: str | None, *, source_fps: float) -> Tracker:
     active = str(section.get("active_tracker", "simple_iou"))
     if active in {"bytetrack", "byte_track"} and isinstance(section.get(active), dict):
         section[active]["frame_rate"] = source_fps
+        # Keep ByteTrack's new-track floor independent from the lower detector
+        # floor. Candidates below the configured split remain available for the
+        # second association stage, but cannot seed a new tracker identity.
+        _ = person_confidence_threshold
     return tracker_from_config({"tracking": section})
+
+
+def _build_track_lifecycle(document: Mapping[str, Any]) -> TrackLifecycleManager:
+    tracking = document.get("tracking", {})
+    if not isinstance(tracking, Mapping):
+        raise ValueError("configs/detection.yaml must contain a tracking mapping")
+    lifecycle = tracking.get("lifecycle", {})
+    if not isinstance(lifecycle, Mapping):
+        raise ValueError("tracking.lifecycle must be a mapping")
+    return TrackLifecycleManager(
+        minimum_hits=int(lifecycle.get("minimum_hits", 4)),
+        confirmation_window_frames=int(lifecycle.get("confirmation_window_frames", 10)),
+        expiration_frames=int(lifecycle.get("expiration_frames", 30)),
+    )
+
+
+def _detect_objects(
+    detector: Detector,
+    frame: Any,
+    frame_index: int,
+) -> tuple[Detection, ...]:
+    detailed = getattr(detector, "detect_detailed", None)
+    if callable(detailed):
+        return tuple(detailed(frame, frame_index).accepted)
+    return tuple(detector.detect(frame, frame_index))
+
+
+def _person_result_contains_complete_object_output(
+    detector: Detector,
+    person_pipeline: PersonDetectionPipeline,
+    result: PersonPipelineResult,
+) -> bool:
+    if person_pipeline.detector is not detector:
+        return False
+    return any(
+        pass_result.source_kind == "full_frame" and pass_result.request.output_classes is None
+        for pass_result in result.pass_results
+    )
+
+
+def _rejection_detections(
+    rejections: Sequence[RejectedDetection],
+    *,
+    reasons: set[str] | None = None,
+) -> tuple[Detection, ...]:
+    detections: list[Detection] = []
+    for rejection in rejections:
+        if reasons is not None and rejection.reason not in reasons:
+            continue
+        if rejection.class_name != "person":
+            continue
+        if rejection.detection is not None:
+            detection = rejection.detection
+            detections.append(
+                Detection(
+                    detection.class_name,
+                    detection.confidence,
+                    list(detection.bbox),
+                    {
+                        **detection.metadata,
+                        **rejection.metadata,
+                        "rejection_reason": rejection.reason,
+                    },
+                )
+            )
+            continue
+        if rejection.bbox is None or rejection.confidence is None:
+            continue
+        detections.append(
+            Detection(
+                "person",
+                rejection.confidence,
+                list(rejection.bbox),
+                {
+                    **rejection.metadata,
+                    "rejection_reason": rejection.reason,
+                },
+            )
+        )
+    return tuple(detections)
+
+
+def _person_timing_groups(
+    result: PersonPipelineResult,
+) -> dict[str, tuple[float, int]]:
+    totals: dict[str, tuple[float, int]] = {}
+    for pass_result in result.pass_results:
+        name = pass_result.source_kind
+        seconds = pass_result.elapsed_seconds
+        previous_seconds, previous_calls = totals.get(name, (0.0, 0))
+        totals[name] = (previous_seconds + seconds, previous_calls + 1)
+    return totals
+
+
+def _normalise_diagnostic_frames(
+    value: int | list[int] | tuple[int, ...] | None,
+) -> tuple[int, ...]:
+    if value is None:
+        return ()
+    return (value,) if isinstance(value, int) else tuple(value)
+
+
+def _processing_notes(
+    *,
+    detector: Detector,
+    person_result: PersonPipelineResult,
+    diagnostics_enabled: bool,
+) -> list[str]:
+    notes = [
+        "Person thresholds and presets require calibration on representative footage; "
+        "runtime completion does not validate safety accuracy.",
+        "Worker profile totals count confirmed tracker IDs, not unique physical identities; "
+        "peak confirmed tracks is the maximum visible in one processed frame.",
+    ]
+    if detector.name == "mock-detector":
+        notes.append("Mock detections are deterministic test data, not model inference.")
+    if person_result.tiled_enabled:
+        notes.append(
+            "Overlapping tiled person inference was enabled and increases processing cost."
+        )
+    if diagnostics_enabled:
+        notes.append("Bounded detection diagnostics were enabled for this run.")
+    return notes
 
 
 def _build_rule_engine() -> RuleEngine:
@@ -487,9 +791,11 @@ def _write_input_metadata(
     input_path: Path,
     frame_source: _FrameSource,
     detector: Detector,
+    person_pipeline: PersonDetectionPipeline,
     tracker: Tracker,
     max_frames: int | None,
     synthetic: bool,
+    diagnostics: DiagnosticsOptions,
 ) -> None:
     if path is None:
         return
@@ -504,9 +810,16 @@ def _write_input_metadata(
             "total_frames": frame_source.total_frames,
             "max_frames": max_frames,
             "detector": detector.name,
+            "person_detection": person_pipeline.config.as_dict(),
             "tracker": tracker.name,
             "synthetic": synthetic,
-            "started_at": datetime.now(UTC).isoformat(),
+            "detection_diagnostics": {
+                "enabled": diagnostics.enabled,
+                "selected_frames": sorted(diagnostics.selected_frames),
+                "every_n_frames": diagnostics.every_n_frames,
+                "max_records": diagnostics.max_records,
+            },
+            "started_at": datetime.now(timezone.utc).isoformat(),
         },
     )
 
@@ -608,6 +921,28 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--tracker", choices=("simple_iou", "iou", "bytetrack"))
     parser.add_argument("--max-frames", type=int, default=None)
     parser.add_argument("--synthetic", action="store_true")
+    parser.add_argument("--person-preset", choices=("fast", "balanced", "accuracy"))
+    parser.add_argument("--person-confidence", type=float)
+    parser.add_argument("--person-image-size", type=int)
+    tiled_group = parser.add_mutually_exclusive_group()
+    tiled_group.add_argument(
+        "--enable-tiled-person-detection",
+        dest="enable_tiled_person_detection",
+        action="store_true",
+        default=None,
+    )
+    tiled_group.add_argument(
+        "--disable-tiled-person-detection",
+        dest="enable_tiled_person_detection",
+        action="store_false",
+    )
+    parser.add_argument("--tile-size", type=int)
+    parser.add_argument("--tile-overlap", type=float)
+    parser.add_argument("--enable-detection-diagnostics", action="store_true")
+    parser.add_argument("--diagnostic-frame", action="append", type=int)
+    parser.add_argument("--diagnostic-every-n", type=int)
+    parser.add_argument("--diagnostics-max-records", type=int, default=100)
+    parser.add_argument("--detection-diagnostics", type=Path)
     return parser.parse_args()
 
 
@@ -623,11 +958,22 @@ def main() -> None:
         screenshots_dir=paths["screenshots_dir"],
         input_metadata_path=paths["input_metadata_path"],
         log_path=paths["log_path"],
+        detection_diagnostics_path=paths["detection_diagnostics_path"],
         video_id=args.video_id,
         detector_name=args.detector,
         tracker_name=args.tracker,
         max_frames=args.max_frames,
         synthetic=args.synthetic,
+        person_preset=args.person_preset,
+        person_confidence=args.person_confidence,
+        person_image_size=args.person_image_size,
+        enable_tiled_person_detection=args.enable_tiled_person_detection,
+        tile_size=args.tile_size,
+        tile_overlap=args.tile_overlap,
+        enable_detection_diagnostics=args.enable_detection_diagnostics,
+        diagnostic_frame=args.diagnostic_frame,
+        diagnostic_every_n=args.diagnostic_every_n,
+        diagnostics_max_records=args.diagnostics_max_records,
     )
     print("Processing completed.")
     for key, value in result.items():
@@ -645,6 +991,8 @@ def _resolve_cli_paths(args: argparse.Namespace) -> dict[str, Path | None]:
             "screenshots_dir": args.screenshots or run_dir / "screenshots",
             "input_metadata_path": run_dir / "input_metadata.json",
             "log_path": run_dir / "logs/processing.log",
+            "detection_diagnostics_path": args.detection_diagnostics
+            or run_dir / "detection_diagnostics.json",
         }
     required = {
         "--output": args.output,
@@ -663,7 +1011,37 @@ def _resolve_cli_paths(args: argparse.Namespace) -> dict[str, Path | None]:
         "screenshots_dir": args.screenshots,
         "input_metadata_path": None,
         "log_path": None,
+        "detection_diagnostics_path": args.detection_diagnostics,
     }
+
+
+def _validate_person_cli_options(
+    *,
+    person_confidence: float | None,
+    person_image_size: int | None,
+    tile_size: int | None,
+    tile_overlap: float | None,
+    diagnostic_frame: int | list[int] | tuple[int, ...] | None,
+    diagnostic_every_n: int | None,
+    diagnostics_max_records: int,
+) -> None:
+    if person_confidence is not None and not 0.0 <= person_confidence <= 1.0:
+        raise ValueError("person_confidence must be between 0 and 1")
+    if person_image_size is not None and not 320 <= person_image_size <= 4096:
+        raise ValueError("person_image_size must be between 320 and 4096")
+    if tile_size is not None and not 128 <= tile_size <= 4096:
+        raise ValueError("tile_size must be between 128 and 4096")
+    if tile_overlap is not None and not 0.0 <= tile_overlap <= 0.9:
+        raise ValueError("tile_overlap must be between 0 and 0.9")
+    frames = (
+        [diagnostic_frame] if isinstance(diagnostic_frame, int) else list(diagnostic_frame or [])
+    )
+    if any(frame < 0 for frame in frames):
+        raise ValueError("diagnostic_frame values must be non-negative")
+    if diagnostic_every_n is not None and diagnostic_every_n < 1:
+        raise ValueError("diagnostic_every_n must be at least 1")
+    if diagnostics_max_records < 0:
+        raise ValueError("diagnostics_max_records must be non-negative")
 
 
 if __name__ == "__main__":

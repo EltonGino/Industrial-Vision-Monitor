@@ -1,11 +1,20 @@
 from __future__ import annotations
 
+import json
+import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from src.detection.base import Detection, Detector
+from src.detection.geometry import clip_bbox, frame_size_from_image
+from src.detection.results import (
+    DetailedDetectionResult,
+    DetectionRequest,
+    ImageSize,
+    RejectedDetection,
+)
 
 CANONICAL_CLASSES = frozenset(
     {
@@ -147,6 +156,8 @@ class YoloDetector(Detector):
         classes: Sequence[str] | None = None,
         device: str | int | None = None,
         allow_model_download: bool = False,
+        image_size: ImageSize = None,
+        output_classes: Iterable[str] | None = None,
         model_factory: Callable[[str], Any] | None = None,
     ) -> None:
         self.model_path = str(model_path).strip() if model_path is not None else ""
@@ -175,13 +186,107 @@ class YoloDetector(Detector):
         )
         self.device = device
         self.allow_model_download = allow_model_download
+        self.image_size = _validate_image_size(image_size)
+        self.output_classes = (
+            frozenset(
+                _canonical_required_class(item, self.class_aliases) for item in output_classes
+            )
+            if output_classes is not None
+            else None
+        )
         self._model_factory = model_factory
         self._model: Any | None = None
         self._validated_model_classes = False
 
     def detect(self, frame: Any, frame_index: int) -> list[Detection]:
+        return list(self.detect_detailed(frame, frame_index).accepted)
+
+    @property
+    def compatibility_key(self) -> str:
+        payload = {
+            "adapter": type(self).__qualname__,
+            "model_path": self.model_path,
+            "prompts": self.prompts,
+            "device": self.device,
+            "aliases": sorted(self.class_aliases.items()),
+        }
+        return json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
+
+    def build_request(
+        self,
+        frame: Any,
+        frame_index: int,
+        *,
+        confidence_threshold: float | None = None,
+        image_size: ImageSize = None,
+        output_classes: Iterable[str] | None = None,
+        source_kind: str = "full_frame",
+        source_id: str = "full_frame",
+        collect_confidence_rejections: bool = False,
+    ) -> DetectionRequest:
+        threshold = (
+            self.confidence_threshold
+            if confidence_threshold is None
+            else _validate_threshold(confidence_threshold, "confidence_threshold override")
+        )
+        effective_image_size = (
+            self.image_size if image_size is None else _validate_image_size(image_size)
+        )
+        effective_output = self._effective_output_classes(output_classes)
+        candidate_floor = min(0.05, threshold) if collect_confidence_rejections else threshold
+        return DetectionRequest(
+            frame_index=frame_index,
+            frame_size=frame_size_from_image(frame),
+            frame_token=id(frame),
+            detector_key=self.compatibility_key,
+            confidence_threshold=threshold,
+            candidate_confidence_floor=candidate_floor,
+            image_size=effective_image_size,
+            output_classes=effective_output,
+            source_kind=source_kind,
+            source_id=source_id,
+        )
+
+    def detect_detailed(
+        self,
+        frame: Any,
+        frame_index: int,
+        *,
+        confidence_threshold: float | None = None,
+        image_size: ImageSize = None,
+        output_classes: Iterable[str] | None = None,
+        source_kind: str = "full_frame",
+        source_id: str = "full_frame",
+        collect_confidence_rejections: bool = False,
+    ) -> DetailedDetectionResult:
+        request = self.build_request(
+            frame,
+            frame_index,
+            confidence_threshold=confidence_threshold,
+            image_size=image_size,
+            output_classes=output_classes,
+            source_kind=source_kind,
+            source_id=source_id,
+            collect_confidence_rejections=collect_confidence_rejections,
+        )
         model = self._ensure_model()
-        prediction_threshold = min([self.confidence_threshold, *self.class_thresholds.values()])
+        class_thresholds = (
+            {}
+            if confidence_threshold is not None
+            else {
+                class_name: threshold
+                for class_name, threshold in self.class_thresholds.items()
+                if request.output_classes is None or class_name in request.output_classes
+            }
+        )
+        normal_prediction_threshold = min(
+            [request.confidence_threshold, *class_thresholds.values()]
+        )
+        prediction_threshold = (
+            min(request.candidate_confidence_floor, normal_prediction_threshold)
+            if collect_confidence_rejections
+            else normal_prediction_threshold
+        )
         predict_options: dict[str, Any] = {
             "source": frame,
             "conf": prediction_threshold,
@@ -189,6 +294,8 @@ class YoloDetector(Detector):
         }
         if self.device is not None:
             predict_options["device"] = self.device
+        if request.image_size is not None:
+            predict_options["imgsz"] = _ultralytics_image_size(request.image_size)
 
         try:
             results = model.predict(**predict_options)
@@ -199,14 +306,35 @@ class YoloDetector(Detector):
             ) from exc
 
         detections: list[Detection] = []
+        rejected: list[RejectedDetection] = []
         for result in results:
             names = _normalise_names(
                 getattr(result, "names", None) or getattr(model, "names", None)
             )
             if not self._validated_model_classes:
                 self._validate_model_classes(names)
-            detections.extend(self._convert_result(result, names, frame_index))
-        return detections
+            accepted_result, rejected_result = self._convert_result(
+                result,
+                names,
+                request,
+                class_thresholds=class_thresholds,
+            )
+            detections.extend(accepted_result)
+            rejected.extend(rejected_result)
+        return DetailedDetectionResult(
+            accepted=tuple(detections),
+            rejected=tuple(rejected),
+            request=request,
+        )
+
+    def _effective_output_classes(
+        self, output_classes: Iterable[str] | None
+    ) -> frozenset[str] | None:
+        if output_classes is None:
+            return self.output_classes
+        return frozenset(
+            _canonical_required_class(item, self.class_aliases) for item in output_classes
+        )
 
     def _ensure_model(self) -> Any:
         if self._model is not None:
@@ -275,11 +403,16 @@ class YoloDetector(Detector):
         self._validated_model_classes = True
 
     def _convert_result(
-        self, result: Any, names: Mapping[int, str], frame_index: int
-    ) -> list[Detection]:
+        self,
+        result: Any,
+        names: Mapping[int, str],
+        request: DetectionRequest,
+        *,
+        class_thresholds: Mapping[str, float],
+    ) -> tuple[list[Detection], list[RejectedDetection]]:
         boxes = getattr(result, "boxes", None)
         if boxes is None:
-            return []
+            return [], []
 
         xyxy = _as_list(getattr(boxes, "xyxy", None))
         confidences = _as_list(getattr(boxes, "conf", None))
@@ -291,37 +424,112 @@ class YoloDetector(Detector):
             )
 
         detections: list[Detection] = []
+        rejected: list[RejectedDetection] = []
         for raw_bbox, raw_confidence, raw_class_id in zip(
             xyxy, confidences, class_ids, strict=True
         ):
             class_id = int(raw_class_id)
             raw_name = names.get(class_id, str(class_id))
             canonical = _canonical_name(raw_name, self.class_aliases)
-            if canonical is None:
-                continue
             confidence = float(raw_confidence)
-            threshold = self.class_thresholds.get(canonical, self.confidence_threshold)
+            candidate_metadata = {
+                "detector": self.name,
+                "detector_key": self.compatibility_key,
+                "frame_index": request.frame_index,
+                "raw_class_id": class_id,
+                "raw_class_name": raw_name,
+                "source_kind": request.source_kind,
+                "source_id": request.source_id,
+            }
+            if canonical is None:
+                rejected.append(
+                    RejectedDetection(
+                        reason="unknown_class",
+                        confidence=confidence,
+                        bbox=_candidate_bbox(raw_bbox),
+                        detail=f"Model class '{raw_name}' has no canonical alias.",
+                        metadata=candidate_metadata,
+                    )
+                )
+                continue
+            threshold = class_thresholds.get(canonical, request.confidence_threshold)
             if confidence < threshold:
+                rejected.append(
+                    RejectedDetection(
+                        reason="confidence_below_threshold",
+                        class_name=canonical,
+                        confidence=confidence,
+                        bbox=_candidate_bbox(raw_bbox),
+                        detail=f"Confidence {confidence:.4f} is below {threshold:.4f}.",
+                        metadata={**candidate_metadata, "threshold": threshold},
+                    )
+                )
+                continue
+            if request.output_classes is not None and canonical not in request.output_classes:
+                rejected.append(
+                    RejectedDetection(
+                        reason="output_not_allowed",
+                        class_name=canonical,
+                        confidence=confidence,
+                        bbox=_candidate_bbox(raw_bbox),
+                        detail=f"Canonical class '{canonical}' is not in the output allowlist.",
+                        metadata=candidate_metadata,
+                    )
+                )
                 continue
             if len(raw_bbox) != 4:
-                raise YoloDetectorError(
-                    f"Ultralytics returned a non-xyxy bounding box for class '{raw_name}'."
+                rejected.append(
+                    RejectedDetection(
+                        reason="invalid_bbox",
+                        class_name=canonical,
+                        confidence=confidence,
+                        detail="Ultralytics returned a non-xyxy bounding box.",
+                        metadata=candidate_metadata,
+                    )
                 )
-            bbox = [int(round(float(coordinate))) for coordinate in raw_bbox]
+                continue
+            try:
+                original_bbox = tuple(float(coordinate) for coordinate in raw_bbox)
+            except (TypeError, ValueError):
+                rejected.append(
+                    RejectedDetection(
+                        reason="invalid_bbox",
+                        class_name=canonical,
+                        confidence=confidence,
+                        detail="Bounding box coordinates are not numeric.",
+                        metadata=candidate_metadata,
+                    )
+                )
+                continue
+            if request.frame_size is not None:
+                clipped = clip_bbox(original_bbox, request.frame_size)
+            else:
+                clipped = _candidate_bbox(original_bbox)
+            if clipped is None:
+                rejected.append(
+                    RejectedDetection(
+                        reason="outside_frame_or_empty",
+                        class_name=canonical,
+                        confidence=confidence,
+                        bbox=_candidate_bbox(original_bbox),
+                        detail="Bounding box is empty, non-finite, or outside the image.",
+                        metadata=candidate_metadata,
+                    )
+                )
+                continue
+            bbox = list(clipped)
+            if tuple(int(round(value)) for value in original_bbox) != clipped:
+                candidate_metadata["bbox_clipped"] = True
+                candidate_metadata["unclipped_bbox"] = list(original_bbox)
             detections.append(
                 Detection(
                     class_name=canonical,
                     confidence=confidence,
                     bbox=bbox,
-                    metadata={
-                        "detector": self.name,
-                        "frame_index": frame_index,
-                        "raw_class_id": class_id,
-                        "raw_class_name": raw_name,
-                    },
+                    metadata=candidate_metadata,
                 )
             )
-        return detections
+        return detections, rejected
 
 
 def _import_yolo() -> Callable[[str], Any]:
@@ -404,3 +612,40 @@ def _validate_threshold(value: float, name: str) -> float:
     if not 0.0 <= threshold <= 1.0:
         raise ValueError(f"{name} must be between 0 and 1, got {value!r}.")
     return threshold
+
+
+def _validate_image_size(value: ImageSize) -> ImageSize:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("image_size must be an integer or a (width, height) pair.")
+    if isinstance(value, int):
+        dimensions = (value, value)
+        result: ImageSize = value
+    elif isinstance(value, Sequence) and not isinstance(value, str | bytes) and len(value) == 2:
+        dimensions = (int(value[0]), int(value[1]))
+        result = dimensions
+    else:
+        raise ValueError("image_size must be an integer or a (width, height) pair.")
+    if any(dimension < 320 or dimension > 4096 for dimension in dimensions):
+        raise ValueError("image_size dimensions must be between 320 and 4096 pixels.")
+    return result
+
+
+def _ultralytics_image_size(value: int | tuple[int, int]) -> int | tuple[int, int]:
+    if isinstance(value, int):
+        return value
+    width, height = value
+    return (height, width)
+
+
+def _candidate_bbox(value: Any) -> tuple[int, int, int, int] | None:
+    try:
+        if len(value) != 4:
+            return None
+        coordinates = tuple(float(item) for item in value)
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(item) for item in coordinates):
+        return None
+    return tuple(int(round(item)) for item in coordinates)  # type: ignore[return-value]

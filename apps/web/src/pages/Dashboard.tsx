@@ -9,7 +9,10 @@ import {
   type DisplayRunStatus,
 } from "../components/ProcessingStatus";
 import { ScreenshotGallery } from "../components/ScreenshotGallery";
-import { UploadPanel } from "../components/UploadPanel";
+import {
+  UploadPanel,
+  type AdvancedAccuracyFormState,
+} from "../components/UploadPanel";
 import { VideoPlayer } from "../components/VideoPlayer";
 import { WorkerPpeCards } from "../components/WorkerPpeCards";
 import {
@@ -23,11 +26,37 @@ import {
 import type {
   DashboardData,
   DetectorChoice,
+  PersonPresetChoice,
   TrackerChoice,
   VideoRun,
 } from "../types/api";
 
 type ConnectionState = "checking" | "online" | "offline";
+
+const DEFAULT_ADVANCED_ACCURACY: AdvancedAccuracyFormState = {
+  personConfidence: "",
+  personImageSize: "",
+  enableTiledPersonDetection: false,
+  tileSize: "",
+  tileOverlap: "",
+  enableDetectionDiagnostics: false,
+  diagnosticFrame: "",
+};
+
+interface NumericRange {
+  label: string;
+  min: number;
+  max: number;
+  integer?: boolean;
+}
+
+interface SubmittedOptions {
+  detector: DetectorChoice;
+  tracker: TrackerChoice;
+  personPreset: PersonPresetChoice;
+  tiledPersonDetection: boolean;
+  detectionDiagnostics: boolean;
+}
 
 function messageFrom(error: unknown): string {
   return error instanceof Error
@@ -45,11 +74,37 @@ function isPollingStatus(status: DisplayRunStatus): boolean {
   return status === "queued" || status === "processing";
 }
 
+function optionalNumber(
+  value: string,
+  range: NumericRange,
+): number | undefined {
+  if (!value.trim()) return undefined;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) {
+    throw new Error(`${range.label} must be a number.`);
+  }
+  if (range.integer && !Number.isInteger(parsed)) {
+    throw new Error(`${range.label} must be a whole number.`);
+  }
+  if (parsed < range.min || parsed > range.max) {
+    throw new Error(
+      `${range.label} must be from ${range.min} to ${range.max}.`,
+    );
+  }
+  return parsed;
+}
+
 export function Dashboard() {
   const [file, setFile] = useState<File | null>(null);
   const [detector, setDetector] = useState<DetectorChoice>("yolo");
   const [tracker, setTracker] = useState<TrackerChoice>("bytetrack");
   const [maxFrames, setMaxFrames] = useState("");
+  const [personPreset, setPersonPreset] =
+    useState<PersonPresetChoice>("balanced");
+  const [advancedAccuracy, setAdvancedAccuracy] =
+    useState<AdvancedAccuracyFormState>(DEFAULT_ADVANCED_ACCURACY);
+  const [submittedOptions, setSubmittedOptions] =
+    useState<SubmittedOptions | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
   const [connection, setConnection] = useState<ConnectionState>("checking");
@@ -162,12 +217,71 @@ export function Dashboard() {
       }
     }
 
+    let personConfidence: number | undefined;
+    let personImageSize: number | undefined;
+    let tileSize: number | undefined;
+    let tileOverlap: number | undefined;
+    let diagnosticFrame: number | undefined;
+    try {
+      personConfidence = optionalNumber(advancedAccuracy.personConfidence, {
+        label: "Person confidence",
+        min: 0,
+        max: 1,
+      });
+      personImageSize = optionalNumber(advancedAccuracy.personImageSize, {
+        label: "Person image size",
+        min: 320,
+        max: 4096,
+        integer: true,
+      });
+      if (advancedAccuracy.enableTiledPersonDetection) {
+        tileSize = optionalNumber(advancedAccuracy.tileSize, {
+          label: "Tile size",
+          min: 128,
+          max: 4096,
+          integer: true,
+        });
+        tileOverlap = optionalNumber(advancedAccuracy.tileOverlap, {
+          label: "Tile overlap",
+          min: 0,
+          max: 0.9,
+        });
+      }
+      if (advancedAccuracy.enableDetectionDiagnostics) {
+        diagnosticFrame = optionalNumber(advancedAccuracy.diagnosticFrame, {
+          label: "Diagnostic frame",
+          min: 0,
+          max: 999_999,
+          integer: true,
+        });
+        if (
+          diagnosticFrame !== undefined &&
+          frameLimit !== undefined &&
+          diagnosticFrame >= frameLimit
+        ) {
+          throw new Error(
+            "Diagnostic frame must be lower than the frame limit because frame indexes start at 0.",
+          );
+        }
+      }
+    } catch (error) {
+      setFormError(messageFrom(error));
+      return;
+    }
+
     setFormError(null);
     setRunError(null);
     setResultError(null);
     setRun(null);
     setData(null);
     setLastUpdated(null);
+    setSubmittedOptions({
+      detector,
+      tracker,
+      personPreset,
+      tiledPersonDetection: advancedAccuracy.enableTiledPersonDetection,
+      detectionDiagnostics: advancedAccuracy.enableDetectionDiagnostics,
+    });
     setStatus("processing");
 
     try {
@@ -176,6 +290,14 @@ export function Dashboard() {
         detector,
         tracker,
         maxFrames: frameLimit,
+        personPreset,
+        personConfidence,
+        personImageSize,
+        enableTiledPersonDetection: advancedAccuracy.enableTiledPersonDetection,
+        tileSize,
+        tileOverlap,
+        enableDetectionDiagnostics: advancedAccuracy.enableDetectionDiagnostics,
+        diagnosticFrame,
       });
       setConnection("online");
       setRun(nextRun);
@@ -285,6 +407,8 @@ export function Dashboard() {
         detector={detector}
         tracker={tracker}
         maxFrames={maxFrames}
+        personPreset={personPreset}
+        advancedAccuracy={advancedAccuracy}
         disabled={busy}
         error={formError}
         onFileChange={(nextFile) => {
@@ -297,14 +421,35 @@ export function Dashboard() {
           setMaxFrames(value);
           setFormError(null);
         }}
+        onPersonPresetChange={(value) => {
+          setPersonPreset(value);
+          setAdvancedAccuracy((current) => ({
+            ...current,
+            enableTiledPersonDetection: value === "accuracy",
+          }));
+          setFormError(null);
+        }}
+        onAdvancedAccuracyChange={(value) => {
+          setAdvancedAccuracy(value);
+          setFormError(null);
+        }}
         onSubmit={() => void handleProcess()}
       />
 
       <ProcessingStatus
         status={status}
         videoId={run?.video_id ?? null}
-        detector={detector}
-        tracker={tracker}
+        detector={submittedOptions?.detector ?? detector}
+        tracker={submittedOptions?.tracker ?? tracker}
+        personPreset={submittedOptions?.personPreset ?? personPreset}
+        tiledPersonDetection={
+          submittedOptions?.tiledPersonDetection ??
+          advancedAccuracy.enableTiledPersonDetection
+        }
+        detectionDiagnostics={
+          submittedOptions?.detectionDiagnostics ??
+          advancedAccuracy.enableDetectionDiagnostics
+        }
         metrics={data?.metrics ?? null}
         error={visibleError}
         lastUpdated={lastUpdated}

@@ -30,9 +30,13 @@ apps/web/dist/
 data/raw/*
 data/processed/*
 data/samples/*
+data/annotations/*
+data/evaluation/*
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 !data/samples/.gitkeep
+!data/annotations/.gitkeep
+!data/evaluation/.gitkeep
 !data/dataset_manifest.json
 
 *.mp4

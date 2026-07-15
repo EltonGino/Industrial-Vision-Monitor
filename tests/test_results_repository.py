@@ -94,3 +94,17 @@ def test_repository_rejects_unsafe_screenshot_filename(tmp_path: Path) -> None:
 
     with pytest.raises(InvalidIdentifierError):
         repository.screenshot_path("video_safe", "../secret.jpg")
+
+
+def test_repository_allows_optional_detection_diagnostics_without_requiring_it(
+    tmp_path: Path,
+) -> None:
+    repository = _repository(tmp_path)
+    _create_queued_run(repository, "video_diagnostics")
+    path = repository.artifact_path("video_diagnostics", "detection_diagnostics")
+    path.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
+
+    assert repository.read_json_artifact("video_diagnostics", "detection_diagnostics") == {
+        "schema_version": 1
+    }
+    assert repository.required_results_exist("video_diagnostics") is False

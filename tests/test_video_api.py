@@ -39,7 +39,7 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
 def _successful_background_task(
     repository: LocalResultsRepository,
     video_id: str,
-    **_: object,
+    **options: object,
 ) -> None:
     repository.transition_status(video_id, RunStatus.PROCESSING)
     screenshot = repository.screenshots_dir(video_id) / "evt_000001.jpg"
@@ -63,6 +63,16 @@ def _successful_background_task(
     )
     _write_json(repository.artifact_path(video_id, "workers"), {"workers": []})
     _write_json(repository.artifact_path(video_id, "metrics"), {"video_id": video_id})
+    processing_options = options.get("processing_options")
+    diagnostics_enabled = (
+        isinstance(processing_options, dict)
+        and processing_options.get("enable_detection_diagnostics") is True
+    )
+    if diagnostics_enabled:
+        _write_json(
+            repository.artifact_path(video_id, "detection_diagnostics"),
+            {"schema_version": 1, "video_id": video_id, "frames": []},
+        )
     repository.artifact_path(video_id, "annotated_video").write_bytes(b"mp4-content")
     repository.transition_status(
         video_id,
@@ -89,6 +99,7 @@ def test_upload_enqueues_isolated_run_and_serves_its_artifacts(
     video_id = accepted["video_id"]
     assert accepted["status"] == "queued"
     assert accepted["links"]["screenshots"] == f"/videos/{video_id}/screenshots"
+    assert accepted["links"]["detection_diagnostics"] == f"/videos/{video_id}/detection-diagnostics"
     assert repository.upload_path(video_id, ".mp4").read_bytes() == b"video-content"
 
     summary = client.get(f"/videos/{video_id}")
@@ -110,6 +121,7 @@ def test_upload_enqueues_isolated_run_and_serves_its_artifacts(
     assert screenshot["url"] == f"/videos/{video_id}/screenshots/evt_000001.jpg"
     assert client.get(screenshot["url"]).content == b"jpeg-content"
     assert client.get(f"/videos/{video_id}/annotated-video").content == b"mp4-content"
+    assert client.get(f"/videos/{video_id}/detection-diagnostics").status_code == 404
 
     assert client.get("/videos/another_run/events").status_code == 404
 
@@ -179,6 +191,11 @@ def test_background_service_passes_run_options_and_marks_completion(
         detector_name="yolo",
         tracker_name="bytetrack",
         max_frames=2,
+        processing_options={
+            "person_preset": "accuracy",
+            "person_confidence": 0.12,
+            "enable_tiled_person_detection": True,
+        },
     )
 
     assert repository.read_status(video_id)["status"] == "completed"
@@ -186,6 +203,59 @@ def test_background_service_passes_run_options_and_marks_completion(
     assert received["detector_name"] == "yolo"
     assert received["tracker_name"] == "bytetrack"
     assert received["screenshots_dir"] == repository.screenshots_dir(video_id)
+    assert received["person_preset"] == "accuracy"
+    assert received["person_confidence"] == 0.12
+    assert received["enable_tiled_person_detection"] is True
+
+
+def test_api_accepts_optional_person_controls_and_persists_them(
+    client: TestClient,
+    repository: LocalResultsRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("apps.api.routes.videos.run_video_processing", _successful_background_task)
+
+    response = client.post(
+        "/videos/process",
+        files={"file": ("camera.mp4", b"video-content", "video/mp4")},
+        data={
+            "detector": "yolo",
+            "person_preset": "accuracy",
+            "person_confidence": "0.12",
+            "person_image_size": "1280",
+            "enable_tiled_person_detection": "true",
+            "tile_size": "640",
+            "tile_overlap": "0.2",
+            "enable_detection_diagnostics": "true",
+            "diagnostic_frame": "7",
+        },
+    )
+
+    assert response.status_code == 202
+    summary = client.get(f"/videos/{response.json()['video_id']}").json()
+    assert summary["processing_options"] == {
+        "person_preset": "accuracy",
+        "person_confidence": 0.12,
+        "person_image_size": 1280,
+        "enable_tiled_person_detection": True,
+        "tile_size": 640,
+        "tile_overlap": 0.2,
+        "enable_detection_diagnostics": True,
+        "diagnostic_frame": 7,
+    }
+    diagnostics = client.get(f"/videos/{response.json()['video_id']}/detection-diagnostics")
+    assert diagnostics.status_code == 200
+    assert diagnostics.json()["schema_version"] == 1
+
+
+def test_api_rejects_invalid_person_control_bounds(client: TestClient) -> None:
+    response = client.post(
+        "/videos/process",
+        files={"file": ("camera.mp4", b"video-content", "video/mp4")},
+        data={"person_preset": "accuracy", "tile_overlap": "1.0"},
+    )
+
+    assert response.status_code == 422
 
 
 def test_background_service_marks_failure_truthfully(

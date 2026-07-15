@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from src.detection.factory import detector_from_config
@@ -214,3 +215,142 @@ def test_detector_factory_requires_an_enabled_explicit_profile() -> None:
                 }
             }
         )
+
+
+def test_yolo_detailed_overrides_allowlist_clipping_and_rejection_reasons(
+    tmp_path: Path,
+) -> None:
+    model = FakeModel(
+        {0: "person", 1: "truck", 2: "dog"},
+        FakeBoxes(
+            [
+                [-10.2, 5.4, 80.2, 110.8],
+                [10, 10, 40, 40],
+                [20, 20, 30, 30],
+                [50, 10, 90, 90],
+                [250, 10, 300, 40],
+            ],
+            [0.75, 0.9, 0.95, 0.55, 0.8],
+            [0, 1, 2, 0, 0],
+        ),
+    )
+    detector = YoloDetector(
+        _weight_file(tmp_path),
+        required_classes=("person",),
+        model_factory=lambda _: model,
+    )
+    frame = np.zeros((100, 200, 3), dtype=np.uint8)
+
+    result = detector.detect_detailed(
+        frame,
+        4,
+        confidence_threshold=0.6,
+        image_size=(800, 600),
+        output_classes=("person",),
+        collect_confidence_rejections=True,
+    )
+
+    assert [item.bbox for item in result.accepted] == [[0, 5, 81, 100]]
+    assert result.accepted[0].metadata["bbox_clipped"] is True
+    assert {item.reason for item in result.rejected} == {
+        "output_not_allowed",
+        "unknown_class",
+        "confidence_below_threshold",
+        "outside_frame_or_empty",
+    }
+    assert model.predict_calls[0]["conf"] == 0.05
+    assert model.predict_calls[0]["imgsz"] == (600, 800)
+    assert result.request.confidence_threshold == 0.6
+    assert result.request.candidate_confidence_floor == 0.05
+    assert result.request.output_classes == frozenset({"person"})
+
+
+def test_yolo_normal_detailed_path_keeps_model_floor_at_acceptance_threshold(
+    tmp_path: Path,
+) -> None:
+    model = FakeModel({0: "person"})
+    detector = YoloDetector(
+        _weight_file(tmp_path),
+        required_classes=("person",),
+        output_classes=("person",),
+        model_factory=lambda _: model,
+    )
+
+    detector.detect_detailed(object(), 0, confidence_threshold=0.27, image_size=640)
+
+    assert model.predict_calls[0]["conf"] == 0.27
+    assert model.predict_calls[0]["imgsz"] == 640
+
+
+def test_yolo_detailed_seed_compatibility_checks_frame_model_scale_and_threshold(
+    tmp_path: Path,
+) -> None:
+    model = FakeModel({0: "person"})
+    detector = YoloDetector(
+        _weight_file(tmp_path), required_classes=("person",), model_factory=lambda _: model
+    )
+    frame = np.zeros((50, 80, 3), dtype=np.uint8)
+    seed = detector.detect_detailed(
+        frame,
+        0,
+        confidence_threshold=0.1,
+        image_size=640,
+        output_classes=("person",),
+    )
+
+    compatible = detector.build_request(
+        frame,
+        0,
+        confidence_threshold=0.2,
+        image_size=640,
+        output_classes=("person",),
+    )
+    missing_candidates = detector.build_request(
+        frame,
+        0,
+        confidence_threshold=0.05,
+        image_size=640,
+        output_classes=("person",),
+    )
+    wrong_scale = detector.build_request(
+        frame,
+        0,
+        confidence_threshold=0.2,
+        image_size=960,
+        output_classes=("person",),
+    )
+
+    assert seed.request.can_seed(compatible)
+    assert not seed.request.can_seed(missing_candidates)
+    assert not seed.request.can_seed(wrong_scale)
+
+
+def test_detector_config_validates_and_merges_thresholds_even_when_mock_is_active() -> None:
+    with pytest.raises(ValueError, match="helmet.*between 0 and 1"):
+        detector_from_config(
+            {
+                "detection": {
+                    "active_detector": "mock",
+                    "class_thresholds": {"helmet": 1.5},
+                    "mock": {"type": "mock", "enabled": True},
+                }
+            }
+        )
+
+    detector = detector_from_config(
+        {
+            "detection": {
+                "active_detector": "person",
+                "class_thresholds": {"person": 0.4, "helmet": 0.3},
+                "person": {
+                    "type": "yolo",
+                    "model_path": "unused.pt",
+                    "allow_model_download": True,
+                    "class_thresholds": {"person": 0.2},
+                },
+            }
+        }
+    )
+
+    assert isinstance(detector, YoloDetector)
+    assert detector.class_thresholds == {"person": 0.2, "helmet": 0.3}

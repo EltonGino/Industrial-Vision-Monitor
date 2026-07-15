@@ -3,6 +3,7 @@ export type Severity = "info" | "low" | "medium" | "high" | "critical";
 export type RunStatus = "queued" | "processing" | "completed" | "failed";
 export type DetectorChoice = "mock" | "yolo";
 export type TrackerChoice = "simple_iou" | "bytetrack";
+export type PersonPresetChoice = "fast" | "balanced" | "accuracy";
 
 export interface PpeState {
   status: PpeStatus;
@@ -53,6 +54,8 @@ export interface ProcessingMetrics {
   processing_fps: number;
   detector: string;
   tracker: string;
+  confirmed_track_ids_total?: number;
+  peak_confirmed_tracks?: number;
   total_workers_detected: number;
   total_events: number;
   severity_counts: Record<string, number>;
@@ -92,6 +95,14 @@ export interface ProcessVideoInput {
   detector: DetectorChoice;
   tracker: TrackerChoice;
   maxFrames?: number;
+  personPreset: PersonPresetChoice;
+  personConfidence?: number;
+  personImageSize?: number;
+  enableTiledPersonDetection: boolean;
+  tileSize?: number;
+  tileOverlap?: number;
+  enableDetectionDiagnostics: boolean;
+  diagnosticFrame?: number;
 }
 
 export interface DashboardData {

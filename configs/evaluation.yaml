@@ -1,0 +1,25 @@
+evaluation:
+  paths:
+    manifest: data/annotations/person_evaluation.json
+    frames_dir: data/processed/evaluations/person/frames
+    reports_dir: data/processed/evaluations/person
+
+  # A prediction and manual person box match when their xyxy IoU reaches this value.
+  iou_threshold: 0.50
+
+  # Approximate size buckets use ground-truth box height / full frame height:
+  # small < 0.15, medium >= 0.15 and < 0.35, large >= 0.35.
+  person_size:
+    small_max_height_ratio: 0.15
+    medium_max_height_ratio: 0.35
+
+  comparison_images: false
+
+  benchmark:
+    presets:
+      - baseline
+      - fast
+      - balanced
+      - accuracy
+    warmup_frames: 1
+    repetitions: 1

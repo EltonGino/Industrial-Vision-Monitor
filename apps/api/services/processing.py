@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import traceback
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +70,7 @@ def run_video_processing(
     detector_name: str | None,
     tracker_name: str | None,
     max_frames: int | None,
+    processing_options: Mapping[str, Any] | None = None,
 ) -> None:
     """Background task that owns truthful processing lifecycle transitions."""
 
@@ -83,6 +85,9 @@ def run_video_processing(
             "events_path": repository.artifact_path(video_id, "events"),
             "workers_path": repository.artifact_path(video_id, "workers"),
             "metrics_path": repository.artifact_path(video_id, "metrics"),
+            "detection_diagnostics_path": repository.artifact_path(
+                video_id, "detection_diagnostics"
+            ),
             "screenshots_dir": repository.screenshots_dir(video_id),
             "log_path": repository.processing_log_path(video_id),
             "max_frames": max_frames,
@@ -91,6 +96,7 @@ def run_video_processing(
             kwargs["detector_name"] = detector_name
         if tracker_name is not None:
             kwargs["tracker_name"] = tracker_name
+        kwargs.update(processing_options or {})
 
         pipeline_result = process_video(**kwargs)
         if not repository.required_results_exist(video_id):
@@ -102,6 +108,9 @@ def run_video_processing(
                 video_id, "annotated_video"
             ).is_file(),
             "screenshots": len(repository.list_screenshots(video_id)),
+            "detection_diagnostics_available": repository.artifact_path(
+                video_id, "detection_diagnostics"
+            ).is_file(),
         }
         repository.transition_status(video_id, RunStatus.COMPLETED, result=result)
     except Exception as exc:

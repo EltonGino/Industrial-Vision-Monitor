@@ -203,8 +203,32 @@ export async function processVideo(
   formData.append("file", input.file);
   formData.append("detector", input.detector);
   formData.append("tracker", input.tracker);
+  formData.append("person_preset", input.personPreset);
+  formData.append(
+    "enable_tiled_person_detection",
+    String(input.enableTiledPersonDetection),
+  );
+  formData.append(
+    "enable_detection_diagnostics",
+    String(input.enableDetectionDiagnostics),
+  );
   if (input.maxFrames !== undefined) {
     formData.append("max_frames", String(input.maxFrames));
+  }
+  if (input.personConfidence !== undefined) {
+    formData.append("person_confidence", String(input.personConfidence));
+  }
+  if (input.personImageSize !== undefined) {
+    formData.append("person_image_size", String(input.personImageSize));
+  }
+  if (input.tileSize !== undefined) {
+    formData.append("tile_size", String(input.tileSize));
+  }
+  if (input.tileOverlap !== undefined) {
+    formData.append("tile_overlap", String(input.tileOverlap));
+  }
+  if (input.diagnosticFrame !== undefined) {
+    formData.append("diagnostic_frame", String(input.diagnosticFrame));
   }
 
   const payload = await requestJson<unknown>("/videos/process", {

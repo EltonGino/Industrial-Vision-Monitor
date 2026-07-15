@@ -11,7 +11,10 @@ ppe:
     - missing
     - unknown
   thresholds:
-    detection_confidence: 0.5
+    # Canonical detector profiles apply class-specific confidence thresholds.
+    # Keep this association-only safety floor at zero to avoid discarding boxes
+    # that the configured detector has already accepted.
+    detection_confidence: 0.0
     association_overlap: 0.25
     min_person_height_px: 80
     min_frames_before_alert: 15

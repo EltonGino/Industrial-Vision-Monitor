@@ -10,6 +10,11 @@ detection:
     gloves: 0.30
     boots: 0.30
     goggles: 0.30
+    no_helmet: 0.35
+    no_vest: 0.35
+    no_gloves: 0.30
+    no_boots: 0.30
+    no_goggles: 0.30
     vehicle: 0.45
     forklift: 0.40
 
@@ -58,9 +63,94 @@ detection:
       - vest
     class_aliases: {}
 
+  # Dedicated closed-vocabulary person profiles. Construction is lazy, so these
+  # weights are downloaded only when a person pipeline selects the profile.
+  person_fast:
+    type: yolo
+    enabled: true
+    model_path: yolo11n.pt
+    allow_model_download: true
+    confidence_threshold: 0.25
+    class_thresholds:
+      person: 0.25
+    image_size: 640
+    required_classes: [person]
+    output_classes: [person]
+
+  person_balanced:
+    type: yolo
+    enabled: true
+    model_path: yolo11s.pt
+    allow_model_download: true
+    confidence_threshold: 0.18
+    class_thresholds:
+      person: 0.18
+    image_size: 960
+    required_classes: [person]
+    output_classes: [person]
+
+  person_accuracy:
+    type: yolo
+    enabled: true
+    model_path: yolo11m.pt
+    allow_model_download: true
+    confidence_threshold: 0.12
+    class_thresholds:
+      person: 0.12
+    image_size: 1280
+    required_classes: [person]
+    output_classes: [person]
+
+  person_pipeline:
+    default_preset: balanced
+    presets:
+      fast:
+        detector_profile: person_fast
+        confidence_threshold: 0.25
+        image_size: 640
+        full_frame: true
+        tiling: {enabled: false, size: 640, overlap: 0.0}
+        roi_enabled: false
+        nms_iou_threshold: 0.55
+        nms_containment_threshold: 0.90
+      balanced:
+        detector_profile: person_balanced
+        confidence_threshold: 0.18
+        image_size: 960
+        full_frame: true
+        tiling: {enabled: false, size: 960, overlap: 0.20}
+        nms_iou_threshold: 0.55
+        nms_containment_threshold: 0.90
+      accuracy:
+        detector_profile: person_accuracy
+        confidence_threshold: 0.12
+        image_size: 1280
+        full_frame: true
+        tiling: {enabled: true, size: 640, overlap: 0.20}
+        nms_iou_threshold: 0.50
+        nms_containment_threshold: 0.90
+      baseline:
+        # Evaluation-only control matching the pre-milestone YOLO-World person path.
+        detector_profile: yolo_world
+        confidence_threshold: 0.50
+        image_size: 640
+        full_frame: true
+        tiling: {enabled: false, size: 640, overlap: 0.0}
+        roi_enabled: false
+        nms_iou_threshold: 0.50
+        nms_containment_threshold: 0.90
+    # Add camera-specific normalized or pixel rectangle/polygon entries here.
+    rois: []
+
 tracking:
   # Explicit offline fallback. Select bytetrack for real tracking.
   active_tracker: simple_iou
+  lifecycle:
+    # Require a short, non-consecutive evidence window before a tracker ID is
+    # allowed to create worker profiles or safety events.
+    minimum_hits: 4
+    confirmation_window_frames: 10
+    expiration_frames: 30
   simple_iou:
     type: simple_iou
     enabled: true
@@ -72,8 +162,12 @@ tracking:
     enabled: true
     lost_track_buffer: 30
     frame_rate: 30.0
-    track_activation_threshold: 0.70
-    minimum_consecutive_frames: 2
+    # Detector presets deliberately retain lower-confidence candidates so
+    # ByteTrack can use them to recover an existing track. New IDs must start
+    # from stronger evidence or every low-score background flicker becomes a
+    # permanent worker profile.
+    track_activation_threshold: 0.20
+    minimum_consecutive_frames: 1
     minimum_iou_threshold: 0.10
-    high_conf_det_threshold: 0.60
+    high_conf_det_threshold: 0.20
     path_history_size: 120

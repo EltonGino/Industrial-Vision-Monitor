@@ -18,7 +18,13 @@ interface MetricsCardsProps {
 }
 
 const cards = [
-  { key: "workers", label: "Workers", icon: Users },
+  {
+    key: "workers",
+    label: "Peak workers visible",
+    icon: Users,
+    title:
+      "Maximum confirmed worker tracks visible in one frame; this is not biometric identity counting.",
+  },
   { key: "events", label: "Total events", icon: ListChecks },
   { key: "critical", label: "Critical", icon: AlertOctagon, tone: "danger" },
   { key: "high", label: "High", icon: AlertTriangle, tone: "warning" },
@@ -31,9 +37,12 @@ const cards = [
 ] as const;
 
 export function MetricsCards({ metrics }: MetricsCardsProps) {
+  const hasPeakWorkerMetric = metrics?.peak_confirmed_tracks !== undefined;
   const values: Record<(typeof cards)[number]["key"], string> = metrics
     ? {
-        workers: metrics.total_workers_detected.toLocaleString(),
+        workers: (
+          metrics.peak_confirmed_tracks ?? metrics.total_workers_detected
+        ).toLocaleString(),
         events: metrics.total_events.toLocaleString(),
         critical: (metrics.severity_counts.critical ?? 0).toLocaleString(),
         high: (metrics.severity_counts.high ?? 0).toLocaleString(),
@@ -65,15 +74,24 @@ export function MetricsCards({ metrics }: MetricsCardsProps) {
     >
       {cards.map((card) => {
         const Icon = card.icon;
+        const legacyWorkerMetric =
+          card.key === "workers" && metrics !== null && !hasPeakWorkerMetric;
+        const label = legacyWorkerMetric ? "Confirmed track IDs" : card.label;
+        const title = legacyWorkerMetric
+          ? "Legacy run: cumulative confirmed tracker IDs, not unique physical workers. Reprocess to record the peak-visible metric."
+          : "title" in card
+            ? card.title
+            : undefined;
         return (
           <article
             className={`metric-card ${"tone" in card ? card.tone : ""}`}
             key={card.key}
+            title={title}
           >
             <div className="metric-icon" aria-hidden="true">
               <Icon size={18} />
             </div>
-            <span>{card.label}</span>
+            <span>{label}</span>
             <strong>{values[card.key]}</strong>
           </article>
         );

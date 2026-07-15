@@ -8,7 +8,7 @@ import tempfile
 import urllib.request
 import zipfile
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -306,7 +306,7 @@ def _missing_expected_files(target: Path, expected: tuple[str, ...]) -> list[str
 
 def _write_manifest(entries: list[dict[str, object]]) -> None:
     MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    manifest = {"updated_at": datetime.now(UTC).isoformat(), "datasets": entries}
+    manifest = {"updated_at": datetime.now(timezone.utc).isoformat(), "datasets": entries}
     MANIFEST_PATH.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 

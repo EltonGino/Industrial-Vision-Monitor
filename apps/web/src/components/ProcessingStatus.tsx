@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Cpu,
   Database,
+  Gauge,
   LoaderCircle,
   RefreshCw,
   ShieldCheck,
@@ -10,6 +11,7 @@ import {
 
 import type {
   DetectorChoice,
+  PersonPresetChoice,
   ProcessingMetrics,
   RunStatus,
   TrackerChoice,
@@ -22,6 +24,9 @@ interface ProcessingStatusProps {
   videoId: string | null;
   detector: DetectorChoice;
   tracker: TrackerChoice;
+  personPreset: PersonPresetChoice;
+  tiledPersonDetection: boolean;
+  detectionDiagnostics: boolean;
   metrics: ProcessingMetrics | null;
   error: string | null;
   lastUpdated: Date | null;
@@ -71,6 +76,9 @@ export function ProcessingStatus({
   videoId,
   detector,
   tracker,
+  personPreset,
+  tiledPersonDetection,
+  detectionDiagnostics,
   metrics,
   error,
   lastUpdated,
@@ -122,6 +130,11 @@ export function ProcessingStatus({
           <strong>{trackerName.replaceAll("_", " ")}</strong>
         </div>
         <div className="status-row">
+          <Gauge size={17} aria-hidden="true" />
+          <span>Person preset</span>
+          <strong>{personPreset}</strong>
+        </div>
+        <div className="status-row">
           <Database size={17} aria-hidden="true" />
           <span>Run</span>
           <strong title={videoId ?? undefined}>
@@ -129,6 +142,17 @@ export function ProcessingStatus({
           </strong>
         </div>
       </div>
+
+      {tiledPersonDetection || detectionDiagnostics ? (
+        <div className="run-option-summary" role="note">
+          {tiledPersonDetection ? (
+            <span>Tiled person detection enabled</span>
+          ) : null}
+          {detectionDiagnostics ? (
+            <span>Single-frame diagnostics enabled</span>
+          ) : null}
+        </div>
+      ) : null}
 
       {lastUpdated ? (
         <p className="updated-at">

@@ -4,7 +4,7 @@ from src.detection.base import Detection
 from src.ppe.profile import PPEStatus, WorkerProfile
 from src.rules.proximity import VEHICLE_CLASSES
 from src.rules.zones import ZoneDefinition
-from src.tracking.base import Track
+from src.tracking.base import Track, TrackState
 
 try:
     import cv2
@@ -30,6 +30,8 @@ def annotate_frame(
     detections: list[Detection],
     zones: list[ZoneDefinition] | None = None,
     processing_fps: float | None = None,
+    diagnostics_enabled: bool = False,
+    small_person_height_px: int = 64,
 ):
     if cv2 is None or frame is None:
         return frame
@@ -53,6 +55,25 @@ def annotate_frame(
 
     for detection in detections:
         if detection.class_name == "person":
+            if diagnostics_enabled:
+                x1, y1, x2, y2 = detection.bbox
+                source = str(
+                    detection.metadata.get("source_kind")
+                    or detection.metadata.get("source")
+                    or "unknown"
+                )
+                small = " SMALL" if y2 - y1 < small_person_height_px else ""
+                cv2.rectangle(frame, (x1, y1), (x2, y2), (214, 150, 64), 1)
+                cv2.putText(
+                    frame,
+                    f"person {detection.confidence:.2f} {source}{small}",
+                    (x1, min(frame.shape[0] - 6, y2 + 16)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.4,
+                    (220, 205, 170),
+                    1,
+                    cv2.LINE_AA,
+                )
             continue
         x1, y1, x2, y2 = detection.bbox
         box_color = (47, 154, 247) if detection.class_name in VEHICLE_CLASSES else (72, 187, 255)
@@ -71,15 +92,24 @@ def annotate_frame(
     for track in tracks:
         x1, y1, x2, y2 = track.bbox
         profile = profiles.get(track.track_id)
-        cv2.rectangle(frame, (x1, y1), (x2, y2), (47, 218, 163), 2)
+        is_tentative = track.state is TrackState.TENTATIVE
+        is_confirmed = track.state is TrackState.CONFIRMED
+        track_color = (
+            (56, 171, 245) if is_tentative else (47, 218, 163) if is_confirmed else (150, 150, 150)
+        )
+        line_width = 2 if is_confirmed else 1
+        cv2.rectangle(frame, (x1, y1), (x2, y2), track_color, line_width)
+        state_label = "Tentative" if is_tentative else "Worker" if is_confirmed else "Expired"
+        confidence_label = f" {track.confidence:.2f}" if diagnostics_enabled else ""
+        small_label = " SMALL" if diagnostics_enabled and y2 - y1 < small_person_height_px else ""
         cv2.putText(
             frame,
-            f"Worker #{track.track_id}",
+            f"{state_label} #{track.track_id}{confidence_label}{small_label}",
             (x1, max(20, y1 - 12)),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.58,
-            (240, 245, 248),
-            2,
+            track_color if diagnostics_enabled else (240, 245, 248),
+            line_width,
             cv2.LINE_AA,
         )
         if profile is not None:

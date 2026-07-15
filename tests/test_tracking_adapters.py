@@ -12,6 +12,8 @@ from src.tracking.bytetrack_tracker import (
     TrackerDependencyError,
 )
 from src.tracking.factory import create_tracker
+from src.tracking.lifecycle import TrackLifecycleManager
+from src.video.process_video import _build_tracker
 
 
 def _person(bbox: list[int], confidence: float = 0.9) -> Detection:
@@ -122,3 +124,60 @@ def test_tracker_factory_keeps_simple_fallback_explicit() -> None:
     )
     with pytest.raises(ValueError, match="Unknown tracker"):
         create_tracker("automatic")
+
+
+@pytest.mark.filterwarnings("ignore:target=None is deprecated:FutureWarning")
+@pytest.mark.filterwarnings("ignore:divide by zero encountered in matmul:RuntimeWarning")
+@pytest.mark.filterwarnings("ignore:overflow encountered in matmul:RuntimeWarning")
+@pytest.mark.filterwarnings("ignore:invalid value encountered in matmul:RuntimeWarning")
+def test_real_bytetrack_uses_low_confidence_only_to_continue_seeded_track() -> None:
+    tracker = ByteTrackTracker(
+        track_activation_threshold=0.20,
+        high_conf_det_threshold=0.20,
+        minimum_consecutive_frames=1,
+        frame_rate=25.0,
+    )
+    lifecycle = TrackLifecycleManager(minimum_hits=4, confirmation_window_frames=10)
+    results = []
+
+    for frame_index in range(4):
+        backend_tracks = tracker.update(
+            [_person([10, 10, 50, 100], confidence=0.18)],
+            frame_index,
+        )
+        results.append(lifecycle.update(backend_tracks, frame_index))
+
+    assert all(result.all_visible == () for result in results)
+
+    for frame_index, confidence in enumerate((0.35, 0.18, 0.18, 0.18, 0.18), start=4):
+        backend_tracks = tracker.update(
+            [_person([10, 10, 50, 100], confidence=confidence)],
+            frame_index,
+        )
+        results.append(lifecycle.update(backend_tracks, frame_index))
+
+    assert any(result.tentative for result in results)
+    assert any(result.confirmed for result in results)
+
+
+def test_processing_keeps_bytetrack_spawn_floor_independent_from_person_override() -> None:
+    tracker = _build_tracker(
+        "bytetrack",
+        source_fps=25.0,
+        person_confidence_threshold=0.05,
+        document={
+            "tracking": {
+                "active_tracker": "simple_iou",
+                "bytetrack": {
+                    "type": "bytetrack",
+                    "enabled": True,
+                    "track_activation_threshold": 0.1,
+                    "high_conf_det_threshold": 0.1,
+                },
+            }
+        },
+    )
+
+    assert isinstance(tracker, ByteTrackTracker)
+    assert tracker._backend_options["track_activation_threshold"] == 0.1
+    assert tracker._backend_options["high_conf_det_threshold"] == 0.1

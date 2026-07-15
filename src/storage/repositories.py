@@ -71,6 +71,7 @@ class LocalResultsRepository:
         "metrics": "metrics.json",
         "workers": "workers.json",
         "annotated_video": "annotated_video.mp4",
+        "detection_diagnostics": "detection_diagnostics.json",
         "input_metadata": "input_metadata.json",
         "status": "status.json",
     }
@@ -173,6 +174,7 @@ class LocalResultsRepository:
         detector: str | None,
         tracker: str | None,
         max_frames: int | None,
+        processing_options: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Create an isolated run directory and persist its queued state."""
 
@@ -194,6 +196,7 @@ class LocalResultsRepository:
                 "detector": detector,
                 "tracker": tracker,
                 "max_frames": max_frames,
+                "processing_options": dict(processing_options or {}),
                 "created_at": now,
             }
             status = {

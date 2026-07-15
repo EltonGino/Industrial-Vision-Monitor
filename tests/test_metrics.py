@@ -35,6 +35,8 @@ def test_metrics_include_target_and_compatibility_fields() -> None:
         tracker="iou",
         workers=[worker],
         events=[event],
+        peak_confirmed_tracks=1,
+        person_detection={"raw_detections": 4, "accepted_detections": 3},
     )
 
     assert metrics.total_frames == 20
@@ -43,5 +45,39 @@ def test_metrics_include_target_and_compatibility_fields() -> None:
     assert metrics.average_fps == metrics.processing_fps == 5
     assert metrics.detection_fps == 10
     assert metrics.workers_detected == metrics.total_workers_detected == 1
+    assert metrics.confirmed_track_ids_total == 1
+    assert metrics.peak_confirmed_tracks == 1
     assert metrics.alerts_by_severity["high"] == 1
     assert metrics.event_type_counts == {"missing_vest": 1}
+    assert metrics.person_detection == {"raw_detections": 4, "accepted_detections": 3}
+
+
+def test_metrics_separate_cumulative_track_ids_from_peak_visible_tracks() -> None:
+    workers = [
+        WorkerProfile(
+            track_id=track_id,
+            first_seen_frame=track_id,
+            last_seen_frame=track_id + 4,
+            person_bbox=[0, 0, 20, 40],
+            ppe_profile=default_ppe_profile(),
+        )
+        for track_id in (1, 2, 3)
+    ]
+
+    metrics = summarize_metrics(
+        video_id="video",
+        input_path="input.mp4",
+        annotated_video_path=None,
+        frame_count=10,
+        source_fps=10,
+        elapsed_seconds=1,
+        detector="mock",
+        tracker="iou",
+        workers=workers,
+        events=[],
+        peak_confirmed_tracks=2,
+    )
+
+    assert metrics.confirmed_track_ids_total == 3
+    assert metrics.total_workers_detected == 3
+    assert metrics.peak_confirmed_tracks == 2

@@ -29,12 +29,12 @@ class PPERulesConfig(BaseModel):
     required_items: list[str] = Field(default_factory=lambda: ["helmet", "vest"])
     optional_items: list[str] = Field(default_factory=lambda: ["gloves", "boots", "goggles"])
     status_values: list[str] = Field(default_factory=lambda: ["present", "missing", "unknown"])
-    detection_confidence: float = 0.5
-    association_overlap: float = 0.25
-    min_person_height_px: int = 80
-    min_frames_visible: int = 15
-    missing_frames_threshold: int = 10
-    alert_cooldown_frames: int = 60
+    detection_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    association_overlap: float = Field(default=0.25, ge=0.0, le=1.0)
+    min_person_height_px: int = Field(default=80, ge=1)
+    min_frames_visible: int = Field(default=15, ge=1)
+    missing_frames_threshold: int = Field(default=10, ge=1)
+    alert_cooldown_frames: int = Field(default=60, ge=1)
 
 
 def load_yaml(path: Path) -> dict[str, Any]:
@@ -61,7 +61,7 @@ def load_ppe_rules_config(path: Path | None = None) -> PPERulesConfig:
         required_items=ppe.get("required_items", ["helmet", "vest"]),
         optional_items=ppe.get("optional_items", ["gloves", "boots", "goggles"]),
         status_values=ppe.get("status_values", ["present", "missing", "unknown"]),
-        detection_confidence=thresholds.get("detection_confidence", 0.5),
+        detection_confidence=thresholds.get("detection_confidence", 0.0),
         association_overlap=thresholds.get("association_overlap", 0.25),
         min_person_height_px=thresholds.get("min_person_height_px", 80),
         min_frames_visible=thresholds.get("min_frames_before_alert", 15),
