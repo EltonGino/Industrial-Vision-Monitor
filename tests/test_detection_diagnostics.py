@@ -125,6 +125,37 @@ def test_diagnostics_preserve_precision_rejection_reasons_and_metadata() -> None
     assert record["removed_by_fusion"][0]["intersection_over_smaller"] == 1.0
 
 
+def test_diagnostics_preserve_camera_exclusion_evidence() -> None:
+    collector = DetectionDiagnosticsCollector(
+        video_id="run",
+        options=DiagnosticsOptions(enabled=True, selected_frames=frozenset({8})),
+    )
+    fixture = _person(
+        0.55,
+        rejection_reason="camera_exclusion_region",
+        camera_profile="mendeley_te7",
+        exclusion_region="upper_left_machine_fixture",
+        coverage=1.0,
+        coverage_threshold=0.8,
+        region_bbox=[174, 120, 226, 211],
+    )
+
+    collector.observe(
+        frame_index=8,
+        raw_detections=[fixture],
+        rejected_by_camera_exclusion=[fixture],
+    )
+
+    artifact = collector.artifact()
+    record = artifact["frames"][0]["rejected_by_camera_exclusion"][0]
+    assert record["camera_profile"] == "mendeley_te7"
+    assert record["exclusion_region"] == "upper_left_machine_fixture"
+    assert record["exclusion_coverage"] == 1.0
+    assert record["exclusion_coverage_threshold"] == 0.8
+    assert record["exclusion_region_bbox"] == [174, 120, 226, 211]
+    assert artifact["summary"]["rejected_by_camera_exclusion"] == 1
+
+
 @pytest.mark.parametrize(
     "options, message",
     [

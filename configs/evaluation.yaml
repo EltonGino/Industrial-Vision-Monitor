@@ -23,3 +23,42 @@ evaluation:
       - accuracy
     warmup_frames: 1
     repetitions: 1
+
+# PPE evaluation deliberately uses reviewed worker boxes as crop inputs. This
+# isolates PPE recognition and ownership from person detection and tracking.
+# All variants inherit the pinned specialist, worker-crop, fusion, and class
+# thresholds from configs/detection.yaml; only the listed values are overridden
+# in memory for a run.
+ppe_evaluation:
+  paths:
+    manifest: data/annotations/ppe_evaluation.json
+    frames_dir: data/processed/evaluations/ppe/frames
+    reports_dir: data/processed/evaluations/ppe
+
+  # Use validation while calibrating. A test run must be an explicit operator
+  # choice after the variant and thresholds have been frozen.
+  default_split: validation
+
+  benchmark:
+    warmup_frames: 1
+    repetitions: 1
+    variants:
+      baseline: {}
+      resolution_640:
+        image_size: 640
+      resolution_1280:
+        image_size: 1280
+      padding_10:
+        padding_ratio: 0.10
+      padding_30:
+        padding_ratio: 0.30
+      thresholds_lower:
+        class_thresholds:
+          vest: 0.40
+          gloves: 0.60
+          no_vest: 0.60
+      thresholds_higher:
+        class_thresholds:
+          vest: 0.50
+          gloves: 0.70
+          no_vest: 0.70

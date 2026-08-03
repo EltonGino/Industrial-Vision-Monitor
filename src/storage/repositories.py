@@ -70,6 +70,8 @@ class LocalResultsRepository:
         "events": "events.json",
         "metrics": "metrics.json",
         "workers": "workers.json",
+        "incidents": "incidents.json",
+        "tracking_diagnostics": "tracking_diagnostics.json",
         "annotated_video": "annotated_video.mp4",
         "detection_diagnostics": "detection_diagnostics.json",
         "input_metadata": "input_metadata.json",
@@ -314,11 +316,32 @@ class LocalResultsRepository:
             )
         return path
 
-    def required_results_exist(self, video_id: str) -> bool:
-        return all(
-            self.artifact_path(video_id, artifact).is_file()
-            for artifact in ("events", "workers", "metrics")
-        )
+    def required_results_exist(
+        self,
+        video_id: str,
+        *,
+        include_incidents: bool = False,
+        validate_json: bool = False,
+    ) -> bool:
+        """Check the run contract while keeping pre-incident runs compatible.
+
+        New processing calls opt into the incident artifact and JSON decoding.
+        Historical callers retain the original three-artifact presence check.
+        """
+
+        artifacts = ["events", "workers", "metrics"]
+        if include_incidents:
+            artifacts.append("incidents")
+        if not all(self.artifact_path(video_id, name).is_file() for name in artifacts):
+            return False
+        if not validate_json:
+            return True
+        try:
+            for artifact in artifacts:
+                self.read_json_artifact(video_id, artifact)
+        except RepositoryError:
+            return False
+        return True
 
     def delete_upload(self, video_id: str) -> None:
         directory = self.upload_dir(video_id)

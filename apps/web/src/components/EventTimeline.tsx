@@ -20,8 +20,8 @@ export function EventTimeline({ events, hasRun }: EventTimelineProps) {
     <section className="panel timeline-panel" aria-labelledby="timeline-title">
       <div className="section-heading">
         <div>
-          <p className="eyebrow">Timeline</p>
-          <h2 id="timeline-title">Latest events</h2>
+          <p className="eyebrow">Raw audit view</p>
+          <h2 id="timeline-title">Latest audit transitions</h2>
         </div>
         <span className="count-badge">{events.length}</span>
       </div>
@@ -51,12 +51,14 @@ export function EventTimeline({ events, hasRun }: EventTimelineProps) {
         <div className="empty-state compact">
           <Clock3 size={28} aria-hidden="true" />
           <strong>
-            {hasRun ? "No events were recorded" : "The event timeline is empty"}
+            {hasRun
+              ? "No audit events were recorded"
+              : "The raw audit timeline is empty"}
           </strong>
           <span>
             {hasRun
-              ? "The completed run returned an empty event list."
-              : "Events will be ordered here as soon as a run completes."}
+              ? "The completed run returned an empty raw event list."
+              : "Low-level transitions will appear after a run completes."}
           </span>
         </div>
       )}

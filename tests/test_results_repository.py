@@ -108,3 +108,48 @@ def test_repository_allows_optional_detection_diagnostics_without_requiring_it(
         "schema_version": 1
     }
     assert repository.required_results_exist("video_diagnostics") is False
+
+
+def test_incident_and_tracking_artifacts_are_run_scoped(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+
+    assert repository.artifact_path("video_safe", "incidents") == (
+        tmp_path / "processed" / "runs" / "video_safe" / "incidents.json"
+    )
+    assert repository.artifact_path("video_safe", "tracking_diagnostics") == (
+        tmp_path / "processed" / "runs" / "video_safe" / "tracking_diagnostics.json"
+    )
+
+
+def test_new_run_contract_can_require_valid_incidents_json(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    run_dir = repository.run_dir("video_contract")
+    run_dir.mkdir(parents=True)
+    for artifact in ("events", "workers", "metrics"):
+        repository.artifact_path("video_contract", artifact).write_text("{}", encoding="utf-8")
+
+    assert repository.required_results_exist("video_contract") is True
+    assert (
+        repository.required_results_exist(
+            "video_contract", include_incidents=True, validate_json=True
+        )
+        is False
+    )
+
+    repository.artifact_path("video_contract", "incidents").write_text(
+        '{"incidents": []}', encoding="utf-8"
+    )
+    assert (
+        repository.required_results_exist(
+            "video_contract", include_incidents=True, validate_json=True
+        )
+        is True
+    )
+
+    repository.artifact_path("video_contract", "incidents").write_text("not-json", encoding="utf-8")
+    assert (
+        repository.required_results_exist(
+            "video_contract", include_incidents=True, validate_json=True
+        )
+        is False
+    )

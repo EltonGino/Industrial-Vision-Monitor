@@ -71,7 +71,7 @@ External failures produce a failed manifest entry and nonzero exit status; they 
 
 ## Evaluation protocol required in QA
 
-The repository provides a narrow manual person-box workflow in [Person detection evaluation](evaluation.md). It can extract selected frames and report count metrics, but it does not supply representative annotations or replace the broader protocol below.
+The repository provides separate manual person-box and worker-level PPE workflows. The PPE path adds group/hash split isolation, five-item status and visibility review, manual owned evidence boxes, controlled detector ablations, and a guarded training-data exporter. Neither workflow supplies representative annotations or replaces the broader protocol below. See [Person detection evaluation](evaluation.md) and [PPE evaluation and fine-tuning](ppe_evaluation.md).
 
 Before any performance claim, freeze and record:
 

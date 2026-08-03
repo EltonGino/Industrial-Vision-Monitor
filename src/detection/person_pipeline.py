@@ -5,10 +5,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.detection.base import Detection, Detector
-from src.detection.config import PersonPipelineConfig
+from src.detection.config import PersonFixtureExclusionConfig, PersonPipelineConfig
 from src.detection.fusion import person_class_aware_nms
 from src.detection.geometry import (
     CropRegion,
+    clip_bbox,
     clip_detection,
     extract_crop,
     frame_size_from_image,
@@ -67,7 +68,11 @@ class PersonDetectionPipeline(Detector):
 
     @property
     def compatibility_key(self) -> str:
-        return f"{self.name}:{detector_compatibility_key(self.detector)}:{self.config.preset.value}"
+        camera_profile = self.config.camera_profile or "no-camera-profile"
+        return (
+            f"{self.name}:{detector_compatibility_key(self.detector)}:"
+            f"{self.config.preset.value}:{camera_profile}"
+        )
 
     def detect(self, frame: Any, frame_index: int) -> list[Detection]:
         return list(self.detect_detailed(frame, frame_index).detections)
@@ -132,11 +137,16 @@ class PersonDetectionPipeline(Detector):
         collect_confidence_rejections: bool = False,
     ) -> PersonPipelineResult:
         frame_size = frame_size_from_image(frame)
-        requires_geometry = self.config.tiling.enabled or (
-            self.config.roi_enabled and any(roi.enabled for roi in self.config.rois)
+        requires_geometry = (
+            self.config.tiling.enabled
+            or (self.config.roi_enabled and any(roi.enabled for roi in self.config.rois))
+            or bool(self.config.fixture_exclusions)
         )
         if frame_size is None and requires_geometry:
-            raise ValueError("Tile and ROI person passes require an image with a valid shape.")
+            raise ValueError(
+                "Tile, ROI, and camera fixture exclusion person passes require an image with "
+                "a valid shape."
+            )
 
         pass_results: list[PersonPassResult] = []
         rejected: list[RejectedDetection] = []
@@ -238,8 +248,13 @@ class PersonDetectionPipeline(Detector):
                 candidates.extend(result.accepted)
                 rejected.extend(result.rejected)
 
-        fusion = person_class_aware_nms(
+        filtered_candidates, fixture_rejected = self._filter_camera_fixture_exclusions(
             candidates,
+            frame_size,
+        )
+        rejected.extend(fixture_rejected)
+        fusion = person_class_aware_nms(
+            filtered_candidates,
             iou_threshold=self.config.nms_iou_threshold,
             containment_threshold=self.config.nms_containment_threshold,
         )
@@ -256,6 +271,81 @@ class PersonDetectionPipeline(Detector):
             tiled_enabled=self.config.tiling.enabled,
             reused_seed=reused_seed,
         )
+
+    def _filter_camera_fixture_exclusions(
+        self,
+        detections: list[Detection],
+        frame_size: tuple[int, int] | None,
+    ) -> tuple[list[Detection], list[RejectedDetection]]:
+        """Reject mapped person boxes covered by an explicit camera fixture region."""
+
+        if not self.config.fixture_exclusions:
+            return detections, []
+        if frame_size is None:  # guarded at the start of detect_detailed
+            raise ValueError("Camera fixture exclusions require an image with a valid shape.")
+
+        frame_width, frame_height = frame_size
+        resolved_regions: list[tuple[PersonFixtureExclusionConfig, tuple[int, int, int, int]]] = []
+        for region in self.config.fixture_exclusions:
+            x1, y1, x2, y2 = region.rectangle
+            resolved = clip_bbox(
+                (
+                    x1 * frame_width,
+                    y1 * frame_height,
+                    x2 * frame_width,
+                    y2 * frame_height,
+                ),
+                frame_size,
+            )
+            if resolved is None:  # normalized positive-area regions should always resolve
+                continue
+            resolved_regions.append((region, resolved))
+
+        accepted: list[Detection] = []
+        rejected: list[RejectedDetection] = []
+        for detection in detections:
+            detection_area = _bbox_area(tuple(detection.bbox))
+            if detection_area <= 0:
+                accepted.append(detection)
+                continue
+            matched = False
+            for region, region_bbox in resolved_regions:
+                coverage = _intersection_area(tuple(detection.bbox), region_bbox) / detection_area
+                if coverage < region.coverage_threshold:
+                    continue
+                metadata = {
+                    **detection.metadata,
+                    "camera_profile": self.config.camera_profile,
+                    "exclusion_region": region.name,
+                    "coverage": coverage,
+                    "coverage_threshold": region.coverage_threshold,
+                    "region_bbox": list(region_bbox),
+                }
+                rejected.append(
+                    RejectedDetection(
+                        reason="camera_exclusion_region",
+                        class_name=detection.class_name,
+                        confidence=detection.confidence,
+                        bbox=tuple(detection.bbox),
+                        detail=(
+                            f"Person box coverage {coverage:.4f} meets camera fixture "
+                            f"exclusion '{region.name}' threshold "
+                            f"{region.coverage_threshold:.4f}."
+                        ),
+                        metadata=metadata,
+                        detection=Detection(
+                            detection.class_name,
+                            detection.confidence,
+                            list(detection.bbox),
+                            metadata,
+                        ),
+                    )
+                )
+                matched = True
+                break
+            if not matched:
+                accepted.append(detection)
+        return accepted, rejected
 
     def _seeded_non_person_detections(
         self,
@@ -312,9 +402,7 @@ class PersonDetectionPipeline(Detector):
         mapped: list[Detection] = []
         mapping_rejected: list[RejectedDetection] = []
         for detection in local_accepted:
-            internal_boundary_sides = _internal_tile_boundary_sides(
-                detection, region, frame_size
-            )
+            internal_boundary_sides = _internal_tile_boundary_sides(detection, region, frame_size)
             if internal_boundary_sides:
                 mapping_rejected.append(
                     RejectedDetection(
@@ -543,3 +631,16 @@ def _map_rejection_to_frame(
         metadata=metadata,
         detection=mapped_detection,
     )
+
+
+def _bbox_area(bbox: tuple[int, int, int, int]) -> int:
+    return max(0, bbox[2] - bbox[0]) * max(0, bbox[3] - bbox[1])
+
+
+def _intersection_area(
+    first: tuple[int, int, int, int],
+    second: tuple[int, int, int, int],
+) -> int:
+    width = max(0, min(first[2], second[2]) - max(first[0], second[0]))
+    height = max(0, min(first[3], second[3]) - max(first[1], second[1]))
+    return width * height

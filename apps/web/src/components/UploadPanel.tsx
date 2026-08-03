@@ -8,12 +8,15 @@ import {
 import { useId, useRef } from "react";
 
 import type {
+  AnnotationModeChoice,
+  CameraProfileChoice,
   DetectorChoice,
   PersonPresetChoice,
   TrackerChoice,
 } from "../types/api";
 
 export interface AdvancedAccuracyFormState {
+  cameraProfile: CameraProfileChoice;
   personConfidence: string;
   personImageSize: string;
   enableTiledPersonDetection: boolean;
@@ -29,6 +32,7 @@ interface UploadPanelProps {
   tracker: TrackerChoice;
   maxFrames: string;
   personPreset: PersonPresetChoice;
+  annotationMode: AnnotationModeChoice;
   advancedAccuracy: AdvancedAccuracyFormState;
   disabled: boolean;
   error: string | null;
@@ -37,6 +41,7 @@ interface UploadPanelProps {
   onTrackerChange: (tracker: TrackerChoice) => void;
   onMaxFramesChange: (value: string) => void;
   onPersonPresetChange: (preset: PersonPresetChoice) => void;
+  onAnnotationModeChange: (mode: AnnotationModeChoice) => void;
   onAdvancedAccuracyChange: (value: AdvancedAccuracyFormState) => void;
   onSubmit: () => void;
 }
@@ -62,6 +67,7 @@ export function UploadPanel({
   tracker,
   maxFrames,
   personPreset,
+  annotationMode,
   advancedAccuracy,
   disabled,
   error,
@@ -70,6 +76,7 @@ export function UploadPanel({
   onTrackerChange,
   onMaxFramesChange,
   onPersonPresetChange,
+  onAnnotationModeChange,
   onAdvancedAccuracyChange,
   onSubmit,
 }: UploadPanelProps) {
@@ -78,6 +85,8 @@ export function UploadPanel({
   const trackerId = useId();
   const maxFramesId = useId();
   const personPresetId = useId();
+  const annotationModeId = useId();
+  const cameraProfileId = useId();
   const personConfidenceId = useId();
   const personImageSizeId = useId();
   const tiledDetectionId = useId();
@@ -223,6 +232,28 @@ export function UploadPanel({
               {PRESET_GUIDANCE[personPreset]}
             </small>
           </label>
+          <label htmlFor={annotationModeId}>
+            <span>Video annotation</span>
+            <select
+              id={annotationModeId}
+              value={annotationMode}
+              disabled={disabled}
+              aria-describedby={`${annotationModeId}-guidance`}
+              onChange={(event) =>
+                onAnnotationModeChange(
+                  event.target.value as AnnotationModeChoice,
+                )
+              }
+            >
+              <option value="operator">Operator (recommended)</option>
+              <option value="diagnostic">Diagnostic</option>
+            </select>
+            <small id={`${annotationModeId}-guidance`} className="field-hint">
+              {annotationMode === "operator"
+                ? "Shows concise confirmed conclusions and suppresses raw detector clutter."
+                : "Shows raw boxes and model details for engineering review."}
+            </small>
+          </label>
         </div>
 
         <details className="advanced-accuracy">
@@ -244,6 +275,29 @@ export function UploadPanel({
               detections.
             </p>
             <div className="advanced-controls">
+              <label htmlFor={cameraProfileId}>
+                <span>Camera profile</span>
+                <select
+                  id={cameraProfileId}
+                  value={advancedAccuracy.cameraProfile}
+                  disabled={disabled}
+                  onChange={(event) =>
+                    updateAdvancedAccuracy({
+                      cameraProfile: event.target.value as CameraProfileChoice,
+                    })
+                  }
+                >
+                  <option value="none">No camera profile</option>
+                  <option value="mendeley_te7">
+                    Mendeley TE7 fixed camera
+                  </option>
+                </select>
+                <small className="field-hint">
+                  Warning: camera profiles are view-specific. Select Mendeley
+                  TE7 only for footage from the matching fixed camera.
+                </small>
+              </label>
+
               <label htmlFor={personConfidenceId}>
                 <span>
                   Person confidence <em>optional</em>

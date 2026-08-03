@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -20,9 +21,9 @@ class TrackLifecycleResult:
     """Deterministic lifecycle view of one video frame.
 
     ``tentative`` and ``confirmed`` contain visible, usable tracks in those states.
-    ``expired`` contains tracks that transitioned to the terminal expired state on
-    this update. ``all_visible`` preserves every track supplied by the backend,
-    including a terminal ID if a backend later reuses it.
+    ``expired`` contains tracks that transitioned to the terminal expired state
+    after an absence on this update. ``all_visible`` preserves every track supplied
+    by the backend, including a terminal ID if a backend later reuses it.
     """
 
     frame_index: int
@@ -48,23 +49,23 @@ class TrackLifecycleResult:
 @dataclass(slots=True)
 class _LifecycleRecord:
     state: TrackState
-    first_seen_frame: int
     last_visible_frame: int
-    observed_hits: int
+    observation_frames: deque[int]
     track: Track
 
 
 class TrackLifecycleManager:
     """Apply one consistent track lifecycle to either supported tracker backend.
 
-    A tentative ID confirms after ``minimum_hits`` visible observations only when
-    the confirming observation is no more than ``confirmation_window_frames``
-    after its first reported frame. ``expiration_frames`` is the number of absent
-    frames tolerated, so a track expires when that allowance is exceeded.
+    A tentative ID confirms after ``minimum_hits`` visible observations fall inside
+    one sliding ``confirmation_window_frames`` interval. Sparse early observations
+    age out of that interval without permanently blacklisting a tracker ID that is
+    still visible. ``expiration_frames`` is the number of absent frames tolerated,
+    so a track expires when that allowance is exceeded.
 
-    Expiration is terminal for the lifetime of the manager. This prevents a backend
-    that recycles an ID from silently attaching a new worker to old application
-    state.
+    Absence expiration is terminal for the lifetime of the manager. This prevents a
+    backend that recycles an ID after a true gap from silently attaching a new worker
+    to old application state.
     """
 
     def __init__(
@@ -110,9 +111,8 @@ class TrackLifecycleManager:
                 newly_created += 1
                 record = _LifecycleRecord(
                     state=TrackState.TENTATIVE,
-                    first_seen_frame=min(track.first_seen_frame, frame_index),
                     last_visible_frame=frame_index,
-                    observed_hits=max(1, track.hits),
+                    observation_frames=deque((frame_index,)),
                     track=track,
                 )
                 self._records[track.track_id] = record
@@ -130,18 +130,12 @@ class TrackLifecycleManager:
                     newly_expired_tracks.append(track)
                     continue
                 record.last_visible_frame = frame_index
-                record.observed_hits = max(record.observed_hits + 1, track.hits)
+                record.observation_frames.append(frame_index)
                 record.track = track
 
             if record.state is TrackState.TENTATIVE and self._can_confirm(record, frame_index):
                 record.state = TrackState.CONFIRMED
                 newly_confirmed += 1
-            elif (
-                record.state is TrackState.TENTATIVE
-                and frame_index - record.first_seen_frame > self.confirmation_window_frames
-            ):
-                record.state = TrackState.EXPIRED
-                newly_expired_tracks.append(track)
             track.state = record.state
 
         for track_id, record in self._records.items():
@@ -172,8 +166,12 @@ class TrackLifecycleManager:
         )
 
     def _can_confirm(self, record: _LifecycleRecord, frame_index: int) -> bool:
-        within_window = frame_index - record.first_seen_frame <= self.confirmation_window_frames
-        return record.observed_hits >= self.minimum_hits and within_window
+        while (
+            record.observation_frames
+            and frame_index - record.observation_frames[0] > self.confirmation_window_frames
+        ):
+            record.observation_frames.popleft()
+        return len(record.observation_frames) >= self.minimum_hits
 
     def _validate_frame_index(self, frame_index: int) -> None:
         if frame_index < 0:

@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import UploadFile
 from starlette.concurrency import run_in_threadpool
 
+from src.incidents import IncidentsArtifact
 from src.storage.models import RunStatus
 from src.storage.repositories import VIDEO_SUFFIXES, LocalResultsRepository
 from src.utils.config import load_app_config
@@ -85,6 +86,8 @@ def run_video_processing(
             "events_path": repository.artifact_path(video_id, "events"),
             "workers_path": repository.artifact_path(video_id, "workers"),
             "metrics_path": repository.artifact_path(video_id, "metrics"),
+            "incidents_path": repository.artifact_path(video_id, "incidents"),
+            "tracking_diagnostics_path": repository.artifact_path(video_id, "tracking_diagnostics"),
             "detection_diagnostics_path": repository.artifact_path(
                 video_id, "detection_diagnostics"
             ),
@@ -99,17 +102,29 @@ def run_video_processing(
         kwargs.update(processing_options or {})
 
         pipeline_result = process_video(**kwargs)
-        if not repository.required_results_exist(video_id):
+        if not repository.required_results_exist(
+            video_id,
+            include_incidents=True,
+            validate_json=True,
+        ):
             raise RuntimeError("Processing returned without all required JSON artifacts")
+        IncidentsArtifact.model_validate(
+            repository.read_json_artifact(video_id, "incidents")
+        )
         result = {
             "events": int(pipeline_result.get("events", 0)),
             "workers": int(pipeline_result.get("workers", 0)),
+            "incidents": int(pipeline_result.get("incidents", 0)),
+            "incidents_available": True,
             "annotated_video_available": repository.artifact_path(
                 video_id, "annotated_video"
             ).is_file(),
             "screenshots": len(repository.list_screenshots(video_id)),
             "detection_diagnostics_available": repository.artifact_path(
                 video_id, "detection_diagnostics"
+            ).is_file(),
+            "tracking_diagnostics_available": repository.artifact_path(
+                video_id, "tracking_diagnostics"
             ).is_file(),
         }
         repository.transition_status(video_id, RunStatus.COMPLETED, result=result)

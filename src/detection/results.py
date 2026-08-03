@@ -9,6 +9,16 @@ ImageSize = int | tuple[int, int] | None
 
 
 @dataclass(frozen=True)
+class DetectionView:
+    """One image and its provenance for ordered detector batch inference."""
+
+    image: Any
+    frame_index: int
+    source_kind: str = "full_frame"
+    source_id: str = "full_frame"
+
+
+@dataclass(frozen=True)
 class DetectionRequest:
     """Effective settings and frame identity for one detector invocation."""
 

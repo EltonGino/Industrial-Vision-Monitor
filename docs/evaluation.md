@@ -2,6 +2,8 @@
 
 This repository includes a local workflow for extracting frames, manually annotating people, measuring person-detection counts, and comparing preset inference speed. It creates evidence for a specific set of reviewed frames; it does not establish representative accuracy, safety certification, or deployment readiness.
 
+This page measures person boxes only. For worker-level helmet, vest, glove, boot, and goggle evidence, abstentions, association, controlled ablations, and guarded fine-tuning, use [PPE evaluation and fine-tuning](ppe_evaluation.md).
+
 ## What is measured
 
 The evaluation is deliberately narrow:

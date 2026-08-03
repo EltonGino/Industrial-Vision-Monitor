@@ -42,6 +42,8 @@ def video_links(video_id: str) -> VideoLinks:
         screenshots=f"{base}/screenshots",
         annotated_video=f"{base}/annotated-video",
         detection_diagnostics=f"{base}/detection-diagnostics",
+        incidents=f"{base}/incidents",
+        tracking_diagnostics=f"{base}/tracking-diagnostics",
     )
 
 
@@ -89,6 +91,18 @@ def detection_diagnostics_payload(
 ) -> dict[str, Any]:
     ensure_results_ready(repository, video_id)
     return repository.read_json_artifact(video_id, "detection_diagnostics")
+
+
+def incidents_payload(repository: LocalResultsRepository, video_id: str) -> dict[str, Any]:
+    ensure_results_ready(repository, video_id)
+    return repository.read_json_artifact(video_id, "incidents")
+
+
+def tracking_diagnostics_payload(
+    repository: LocalResultsRepository, video_id: str
+) -> dict[str, Any]:
+    ensure_results_ready(repository, video_id)
+    return repository.read_json_artifact(video_id, "tracking_diagnostics")
 
 
 def screenshots_payload(repository: LocalResultsRepository, video_id: str) -> dict[str, Any]:

@@ -18,11 +18,49 @@ ppe:
     association_overlap: 0.25
     min_person_height_px: 80
     min_frames_before_alert: 15
+    # Legacy smoother fallback retained for stored configuration and older call
+    # sites. New track conclusions use ppe_track_conclusions.confirmation below.
     missing_frames_threshold: 10
+    # Legacy/default evidence window; the conclusion-specific window below is
+    # authoritative for the new state engine.
+    missing_window_frames: 15
+    # One alert is emitted per unresolved worker/item episode. After confirmed
+    # PRESENT rearms it, this cooldown prevents an immediate repeat alert.
     alert_cooldown_frames: 60
+    # Positive PPE must also persist briefly. This prevents a single low-quality
+    # box from marking a worker compliant for the whole profile.
+    present_frames_threshold: 3
+    present_window_frames: 5
+    present_hold_frames: 3
+    # Do not flip a confirmed PPE polarity while strong opposite evidence is
+    # still inside this recent window. This suppresses contradictory profile
+    # changes without converting detector silence into evidence.
+    polarity_switch_window_frames: 30
   region_mapping:
     helmet: head
     goggles: head
     vest: torso
     gloves: arms
     boots: feet
+
+# Stable operator-facing conclusions use only explicit evaluable evidence.
+# These defaults are starting points and require calibration on representative
+# camera angles, worker sizes, PPE classes, and detector weights.
+ppe_track_conclusions:
+  confirmation:
+    min_evaluable_frames: 8
+    min_missing_frames: 6
+    min_missing_ratio: 0.70
+    window_frames: 15
+  unknown_grace:
+    retain_confirmed_missing_during_unknown_frames: true
+    max_frames: 45
+    max_seconds: 2.0
+  resolution:
+    min_evaluable_frames: 8
+    min_present_frames: 8
+    min_present_ratio: 0.75
+    window_frames: 30
+  track_end:
+    preserve_final_conclusion: true
+    close_active_incident: false

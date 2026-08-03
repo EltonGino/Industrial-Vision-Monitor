@@ -1,0 +1,30 @@
+ppe_training:
+  # Export reviewed annotations to this Ultralytics data YAML before training.
+  dataset_yaml: data/processed/training/ppe_dataset/dataset.yaml
+
+  # Training artifacts are deliberately confined to this ignored local directory.
+  runs_dir: data/processed/training/ppe_runs
+  experiment_name: ppe-transfer-v1
+
+  # The current pinned PPE specialist is the transfer-learning starting point.
+  # Dry runs never resolve/download/load it. Explicit training first checks the
+  # local Hugging Face cache because downloads are disabled by default.
+  pretrained:
+    source: hf://killuminati1/construction-ppe-yolov8/best.pt
+    revision: 06ce70134a78f31881e2f9a223719d60a0a9a6a9
+    sha256: 31ef3ca04a17cf545f3fcfc64c4af8993a41d52ccc460e82aff01d5354603533
+    allow_download: false
+
+  parameters:
+    device: null
+    batch: 4
+    imgsz: 896
+    epochs: 100
+    patience: 25
+    freeze: null
+    # Start with moderate mosaic for the small, camera-specific fine-tuning set;
+    # compare against 0.0 on validation if ownership/context artifacts appear.
+    mosaic: 0.5
+    close_mosaic: 10
+    seed: 42
+    deterministic: true

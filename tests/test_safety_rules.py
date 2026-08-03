@@ -46,7 +46,7 @@ def test_zone_evaluator_emits_entry_dwell_and_congestion_once() -> None:
     assert third == []
 
 
-def test_bbox_distance_and_proximity_cooldown() -> None:
+def test_bbox_distance_and_proximity_lifecycle() -> None:
     worker = _track(bbox=[0, 0, 20, 40])
     vehicle = Detection("forklift", 0.8, [30, 0, 80, 50])
     evaluator = ProximityRuleEvaluator(distance_threshold_px=15, cooldown_frames=10)
@@ -54,4 +54,14 @@ def test_bbox_distance_and_proximity_cooldown() -> None:
     assert bbox_distance(worker.bbox, vehicle.bbox) == 10
     assert len(evaluator.evaluate([worker], [vehicle], frame_index=0)) == 1
     assert evaluator.evaluate([worker], [vehicle], frame_index=1) == []
-    assert len(evaluator.evaluate([worker], [vehicle], frame_index=10)) == 1
+    assert evaluator.evaluate([worker], [vehicle], frame_index=10) == []
+
+    far_vehicle = Detection("forklift", 0.8, [100, 0, 140, 50])
+    resolved = evaluator.evaluate([worker], [far_vehicle], frame_index=11)
+    assert [event["event_type"] for event in resolved] == [
+        "unsafe_worker_vehicle_proximity_resolved"
+    ]
+    assert resolved[0]["metadata"]["transition"] == "resolved"
+
+    reopened = evaluator.evaluate([worker], [vehicle], frame_index=12)
+    assert [event["event_type"] for event in reopened] == ["unsafe_worker_vehicle_proximity"]

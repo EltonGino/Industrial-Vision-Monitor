@@ -26,6 +26,9 @@ class Detector(ABC):
     """Base detector interface for YOLO, RT-DETR, or deterministic mocks."""
 
     name = "base-detector"
+    # Detector silence is not normally evidence that PPE is missing. A detector
+    # may opt in only when that behavior is deliberately validated.
+    absence_inference_items: tuple[str, ...] = ()
 
     @abstractmethod
     def detect(self, frame: Any, frame_index: int) -> list[Detection]:

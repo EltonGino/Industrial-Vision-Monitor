@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from src.detection.base import Detection
-from src.ppe.profile import PPE_ITEMS, PPEState, PPEStatus
+from src.ppe.profile import PPE_ITEMS, PPEObservationReason, PPEState, PPEStatus
 from src.tracking.base import Track
 
 REGION_MAPPING = {
@@ -30,6 +30,16 @@ class PPEAssociation:
     matched_detection: Detection | None = None
     overlap_score: float = 0.0
     evidence: str = "none"
+    observation_reason: PPEObservationReason | None = None
+    evaluable: bool | None = None
+    supporting_detections: tuple[Detection, ...] = ()
+    supporting_overlap_scores: tuple[float, ...] = ()
+
+    @property
+    def is_evaluable(self) -> bool:
+        if self.evaluable is not None:
+            return self.evaluable
+        return self.state.status in {PPEStatus.PRESENT, PPEStatus.MISSING}
 
 
 class PPEAssociator:
@@ -38,16 +48,23 @@ class PPEAssociator:
     def __init__(
         self,
         required_items: tuple[str, ...] = ("helmet", "vest"),
+        absence_inference_items: tuple[str, ...] | None = None,
         min_person_height_px: int = 80,
         overlap_threshold: float = 0.25,
         detection_confidence: float = 0.5,
         absence_confidence: float = 0.6,
+        frame_edge_margin_px: int = 1,
     ) -> None:
         self.required_items = required_items
+        # Retain the configured capability for compatibility and diagnostics, but
+        # never turn an unmatched detector result into negative PPE evidence.
+        # Missing conclusions require an explicit negative detection.
+        self.absence_inference_items = tuple(absence_inference_items or ())
         self.min_person_height_px = min_person_height_px
         self.overlap_threshold = overlap_threshold
         self.detection_confidence = detection_confidence
         self.absence_confidence = absence_confidence
+        self.frame_edge_margin_px = max(0, int(frame_edge_margin_px))
 
     def associate(
         self,
@@ -66,7 +83,8 @@ class PPEAssociator:
         *,
         frame_size: tuple[int, int] | None = None,
     ) -> dict[int, dict[str, PPEAssociation]]:
-        assigned: dict[tuple[int, str], tuple[Detection, float, str]] = {}
+        positive_assignments: dict[tuple[int, str], tuple[Detection, float]] = {}
+        negative_assignments: dict[tuple[int, str], tuple[Detection, float]] = {}
 
         for item in PPE_ITEMS:
             positives = [
@@ -81,18 +99,56 @@ class PPEAssociator:
                 if detection.class_name in NEGATIVE_CLASS_MAPPING[item]
                 and detection.confidence >= self.detection_confidence
             ]
-            self._assign_candidates(tracks, item, positives, "positive", assigned)
-            unmatched_tracks = [track for track in tracks if (track.track_id, item) not in assigned]
-            self._assign_candidates(unmatched_tracks, item, negatives, "negative", assigned)
+            self._assign_candidates(
+                tracks,
+                item,
+                positives,
+                positive_assignments,
+            )
+            self._assign_candidates(
+                tracks,
+                item,
+                negatives,
+                negative_assignments,
+                frame_size=frame_size,
+                require_negative_visibility=True,
+            )
 
         result: dict[int, dict[str, PPEAssociation]] = {}
         for track in tracks:
             per_item: dict[str, PPEAssociation] = {}
-            person_height = track.bbox[3] - track.bbox[1]
             for item in PPE_ITEMS:
-                match = assigned.get((track.track_id, item))
+                key = (track.track_id, item)
+                positive_match = positive_assignments.get(key)
+                negative_match = negative_assignments.get(key)
+                if positive_match is not None and negative_match is not None:
+                    positive_detection, positive_overlap = positive_match
+                    negative_detection, negative_overlap = negative_match
+                    per_item[item] = PPEAssociation(
+                        item=item,
+                        state=PPEState(
+                            status=PPEStatus.UNKNOWN,
+                            confidence=0.0,
+                            last_seen_frame=track.last_seen_frame,
+                        ),
+                        evidence="conflict",
+                        observation_reason=PPEObservationReason.CONFLICTING_EVIDENCE,
+                        evaluable=False,
+                        supporting_detections=(
+                            positive_detection,
+                            negative_detection,
+                        ),
+                        supporting_overlap_scores=(
+                            positive_overlap,
+                            negative_overlap,
+                        ),
+                    )
+                    continue
+
+                match = positive_match or negative_match
                 if match is not None:
-                    detection, overlap, evidence = match
+                    detection, overlap = match
+                    evidence = "positive" if positive_match is not None else "negative"
                     status = PPEStatus.PRESENT if evidence == "positive" else PPEStatus.MISSING
                     per_item[item] = PPEAssociation(
                         item=item,
@@ -104,26 +160,36 @@ class PPEAssociator:
                         matched_detection=detection,
                         overlap_score=overlap,
                         evidence=evidence,
+                        observation_reason=(
+                            PPEObservationReason.POSITIVE_DETECTION
+                            if evidence == "positive"
+                            else PPEObservationReason.EXPLICIT_NEGATIVE_DETECTION
+                        ),
+                        evaluable=True,
+                        supporting_detections=(detection,),
+                        supporting_overlap_scores=(overlap,),
                     )
                     continue
 
                 region = person_region(track.bbox, REGION_MAPPING[item])
-                can_infer_absence = (
-                    item in self.required_items
-                    and person_height >= self.min_person_height_px
-                    and region_is_visible(region, frame_size)
+                reason = self._unmatched_reason(
+                    track,
+                    region,
+                    item,
+                    detections,
+                    frame_size,
                 )
-                if can_infer_absence:
-                    state = PPEState(
-                        status=PPEStatus.MISSING,
-                        confidence=self.absence_confidence,
+                per_item[item] = PPEAssociation(
+                    item=item,
+                    state=PPEState(
+                        status=PPEStatus.UNKNOWN,
+                        confidence=0.0,
                         last_seen_frame=track.last_seen_frame,
-                    )
-                    evidence = "absence"
-                else:
-                    state = PPEState(status=PPEStatus.UNKNOWN, confidence=0.0)
-                    evidence = "insufficient_visibility"
-                per_item[item] = PPEAssociation(item=item, state=state, evidence=evidence)
+                    ),
+                    evidence="none",
+                    observation_reason=reason,
+                    evaluable=False,
+                )
             result[track.track_id] = per_item
         return result
 
@@ -132,13 +198,22 @@ class PPEAssociator:
         tracks: list[Track],
         item: str,
         detections: list[Detection],
-        evidence: str,
-        assigned: dict[tuple[int, str], tuple[Detection, float, str]],
+        assigned: dict[tuple[int, str], tuple[Detection, float]],
+        *,
+        frame_size: tuple[int, int] | None = None,
+        require_negative_visibility: bool = False,
     ) -> None:
         candidates: list[tuple[float, int, int]] = []
         for track_index, track in enumerate(tracks):
             region = person_region(track.bbox, REGION_MAPPING[item])
             for detection_index, detection in enumerate(detections):
+                if require_negative_visibility and not self._negative_evidence_is_valid(
+                    track,
+                    region,
+                    detection,
+                    frame_size,
+                ):
+                    continue
                 overlap = overlap_ratio(detection.bbox, region)
                 if overlap >= self.overlap_threshold:
                     candidates.append((overlap, track_index, detection_index))
@@ -150,9 +225,65 @@ class PPEAssociator:
             key = (track.track_id, item)
             if key in assigned or track_index in used_tracks or detection_index in used_detections:
                 continue
-            assigned[key] = (detections[detection_index], overlap, evidence)
+            assigned[key] = (detections[detection_index], overlap)
             used_tracks.add(track_index)
             used_detections.add(detection_index)
+
+    def _negative_evidence_is_valid(
+        self,
+        track: Track,
+        region: list[int],
+        detection: Detection,
+        frame_size: tuple[int, int] | None,
+    ) -> bool:
+        person_height = track.bbox[3] - track.bbox[1]
+        return (
+            person_height >= self.min_person_height_px
+            and region_is_visible(region, frame_size)
+            and bbox_is_unclipped(
+                region,
+                frame_size,
+                margin_px=self.frame_edge_margin_px,
+            )
+            and not detection.metadata.get("crop_boundary_touches")
+        )
+
+    def _unmatched_reason(
+        self,
+        track: Track,
+        region: list[int],
+        item: str,
+        detections: list[Detection],
+        frame_size: tuple[int, int] | None,
+    ) -> PPEObservationReason:
+        person_height = track.bbox[3] - track.bbox[1]
+        if person_height < self.min_person_height_px:
+            return PPEObservationReason.PERSON_TOO_SMALL
+        if not region_is_visible(region, frame_size):
+            return PPEObservationReason.REGION_OUT_OF_FRAME
+        if not person_bbox_is_unclipped(
+            track.bbox,
+            frame_size,
+            margin_px=self.frame_edge_margin_px,
+        ):
+            return PPEObservationReason.PERSON_AT_FRAME_EDGE
+        negative_classes = NEGATIVE_CLASS_MAPPING[item]
+        if any(
+            detection.class_name in negative_classes
+            and detection.metadata.get("crop_boundary_touches")
+            and overlap_ratio(detection.bbox, region) >= self.overlap_threshold
+            for detection in detections
+        ):
+            return PPEObservationReason.CROP_NOT_EVALUATED
+        relevant_classes = {item, *negative_classes}
+        if any(
+            detection.class_name in relevant_classes
+            and detection.confidence < self.detection_confidence
+            and overlap_ratio(detection.bbox, region) >= self.overlap_threshold
+            for detection in detections
+        ):
+            return PPEObservationReason.INSUFFICIENT_CONFIDENCE
+        return PPEObservationReason.NO_MODEL_EVIDENCE
 
 
 def person_region(person_bbox: list[int], region_name: str) -> list[int]:
@@ -184,6 +315,38 @@ def region_is_visible(region: list[int], frame_size: tuple[int, int] | None) -> 
         return True
     width, height = frame_size
     return x1 >= 0 and y1 >= 0 and x2 <= width and y2 <= height
+
+
+def person_bbox_is_unclipped(
+    bbox: list[int],
+    frame_size: tuple[int, int] | None,
+    *,
+    margin_px: int = 1,
+) -> bool:
+    """Return whether the detector box is separated from every image boundary.
+
+    A clipped person box can make a derived body region look fully visible even when
+    the corresponding body part is outside the image. Absence evidence therefore
+    requires a small frame margin whenever frame dimensions are available.
+    """
+
+    return bbox_is_unclipped(bbox, frame_size, margin_px=margin_px)
+
+
+def bbox_is_unclipped(
+    bbox: list[int],
+    frame_size: tuple[int, int] | None,
+    *,
+    margin_px: int = 1,
+) -> bool:
+    """Return whether a mapped box is separated from every frame boundary."""
+
+    if frame_size is None:
+        return True
+    x1, y1, x2, y2 = bbox
+    width, height = frame_size
+    margin = max(0, int(margin_px))
+    return x1 >= margin and y1 >= margin and x2 <= width - margin and y2 <= height - margin
 
 
 def overlap_ratio(bbox: list[int], region: list[int]) -> float:

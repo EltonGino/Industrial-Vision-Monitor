@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -12,6 +13,7 @@ from src.detection.geometry import clip_bbox, frame_size_from_image
 from src.detection.results import (
     DetailedDetectionResult,
     DetectionRequest,
+    DetectionView,
     ImageSize,
     RejectedDetection,
 )
@@ -34,6 +36,8 @@ CANONICAL_CLASSES = frozenset(
     }
 )
 PPE_CLASSES = frozenset({"helmet", "vest", "gloves", "boots", "goggles"})
+_HF_MODEL_PREFIX = "hf://"
+_SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 
 class YoloDetectorError(RuntimeError):
@@ -156,8 +160,11 @@ class YoloDetector(Detector):
         classes: Sequence[str] | None = None,
         device: str | int | None = None,
         allow_model_download: bool = False,
+        model_revision: str | None = None,
+        model_sha256: str | None = None,
         image_size: ImageSize = None,
         output_classes: Iterable[str] | None = None,
+        absence_inference_items: Iterable[str] = (),
         model_factory: Callable[[str], Any] | None = None,
     ) -> None:
         self.model_path = str(model_path).strip() if model_path is not None else ""
@@ -186,6 +193,8 @@ class YoloDetector(Detector):
         )
         self.device = device
         self.allow_model_download = allow_model_download
+        self.model_revision = _optional_string(model_revision)
+        self.model_sha256 = _validate_sha256(model_sha256)
         self.image_size = _validate_image_size(image_size)
         self.output_classes = (
             frozenset(
@@ -194,6 +203,16 @@ class YoloDetector(Detector):
             if output_classes is not None
             else None
         )
+        self.absence_inference_items = frozenset(
+            _canonical_required_class(item, self.class_aliases) for item in absence_inference_items
+        )
+        invalid_absence_items = sorted(self.absence_inference_items - PPE_CLASSES)
+        if invalid_absence_items:
+            raise ValueError(
+                "absence_inference_items may contain only positive PPE classes: "
+                f"{', '.join(sorted(PPE_CLASSES))}. Invalid values: "
+                f"{', '.join(invalid_absence_items)}."
+            )
         self._model_factory = model_factory
         self._model: Any | None = None
         self._validated_model_classes = False
@@ -206,9 +225,12 @@ class YoloDetector(Detector):
         payload = {
             "adapter": type(self).__qualname__,
             "model_path": self.model_path,
+            "model_revision": self.model_revision,
+            "model_sha256": self.model_sha256,
             "prompts": self.prompts,
             "device": self.device,
             "aliases": sorted(self.class_aliases.items()),
+            "absence_inference_items": sorted(self.absence_inference_items),
         }
         return json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
 
@@ -327,23 +349,137 @@ class YoloDetector(Detector):
             request=request,
         )
 
+    def detect_batch_detailed(
+        self,
+        views: Sequence[DetectionView],
+        *,
+        confidence_threshold: float | None = None,
+        image_size: ImageSize = None,
+        output_classes: Iterable[str] | None = None,
+        batch_size: int | None = None,
+        collect_confidence_rejections: bool = False,
+    ) -> tuple[DetailedDetectionResult, ...]:
+        """Run ordered, deterministically chunked inference for independent image views."""
+
+        selected_views = tuple(views)
+        if batch_size is not None and (
+            isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1
+        ):
+            raise ValueError("batch_size must be a positive integer or None.")
+        if any(not isinstance(view, DetectionView) for view in selected_views):
+            raise TypeError("views must contain only DetectionView instances.")
+        if not selected_views:
+            return ()
+
+        requested_output = tuple(output_classes) if output_classes is not None else None
+        requests = tuple(
+            self.build_request(
+                view.image,
+                view.frame_index,
+                confidence_threshold=confidence_threshold,
+                image_size=image_size,
+                output_classes=requested_output,
+                source_kind=view.source_kind,
+                source_id=view.source_id,
+                collect_confidence_rejections=collect_confidence_rejections,
+            )
+            for view in selected_views
+        )
+        model = self._ensure_model()
+        class_thresholds = (
+            {}
+            if confidence_threshold is not None
+            else {
+                class_name: threshold
+                for class_name, threshold in self.class_thresholds.items()
+                if requests[0].output_classes is None or class_name in requests[0].output_classes
+            }
+        )
+        normal_prediction_threshold = min(
+            [requests[0].confidence_threshold, *class_thresholds.values()]
+        )
+        prediction_threshold = (
+            min(requests[0].candidate_confidence_floor, normal_prediction_threshold)
+            if collect_confidence_rejections
+            else normal_prediction_threshold
+        )
+        chunk_size = batch_size or len(selected_views)
+        detailed_results: list[DetailedDetectionResult] = []
+
+        for chunk_start in range(0, len(selected_views), chunk_size):
+            chunk_end = min(len(selected_views), chunk_start + chunk_size)
+            chunk_views = selected_views[chunk_start:chunk_end]
+            chunk_requests = requests[chunk_start:chunk_end]
+            predict_options: dict[str, Any] = {
+                "source": [view.image for view in chunk_views],
+                "conf": prediction_threshold,
+                "verbose": False,
+                "batch": len(chunk_views),
+            }
+            if self.device is not None:
+                predict_options["device"] = self.device
+            if requests[0].image_size is not None:
+                predict_options["imgsz"] = _ultralytics_image_size(requests[0].image_size)
+
+            frame_indexes = ", ".join(str(view.frame_index) for view in chunk_views)
+            try:
+                chunk_results = tuple(model.predict(**predict_options))
+            except Exception as exc:
+                raise YoloDetectorError(
+                    f"YOLO batch inference failed for views {chunk_start}-{chunk_end - 1} "
+                    f"(frames {frame_indexes}): {exc}. Check that the weights match the "
+                    "installed Ultralytics version, the batch size fits available memory, "
+                    "and the selected device is available."
+                ) from exc
+            if len(chunk_results) != len(chunk_views):
+                raise YoloDetectorError(
+                    f"YOLO batch inference returned {len(chunk_results)} results for "
+                    f"{len(chunk_views)} views in chunk {chunk_start}-{chunk_end - 1} "
+                    f"(frames {frame_indexes}); expected exactly one result per view."
+                )
+
+            for result, request in zip(chunk_results, chunk_requests, strict=True):
+                names = _normalise_names(
+                    getattr(result, "names", None) or getattr(model, "names", None)
+                )
+                if not self._validated_model_classes:
+                    self._validate_model_classes(names)
+                accepted, rejected = self._convert_result(
+                    result,
+                    names,
+                    request,
+                    class_thresholds=class_thresholds,
+                )
+                detailed_results.append(
+                    DetailedDetectionResult(
+                        accepted=tuple(accepted),
+                        rejected=tuple(rejected),
+                        request=request,
+                    )
+                )
+
+        return tuple(detailed_results)
+
     def _effective_output_classes(
         self, output_classes: Iterable[str] | None
     ) -> frozenset[str] | None:
         if output_classes is None:
             return self.output_classes
-        return frozenset(
+        requested = frozenset(
             _canonical_required_class(item, self.class_aliases) for item in output_classes
         )
+        if self.output_classes is None:
+            return requested
+        return self.output_classes.intersection(requested)
 
     def _ensure_model(self) -> Any:
         if self._model is not None:
             return self._model
 
-        self._validate_weights_reference()
+        resolved_model_path = self._resolve_model_path()
         factory = self._model_factory or _import_yolo()
         try:
-            model = factory(self.model_path)
+            model = factory(resolved_model_path)
         except Exception as exc:
             raise YoloWeightsError(
                 f"Could not load YOLO weights '{self.model_path}': {exc}. Verify the path/model "
@@ -370,15 +506,80 @@ class YoloDetector(Detector):
             self._validate_model_classes(names)
         return model
 
-    def _validate_weights_reference(self) -> None:
-        if self.allow_model_download:
-            return
+    def _resolve_model_path(self) -> str:
+        if self.model_path.startswith(_HF_MODEL_PREFIX):
+            return self._resolve_hugging_face_model()
+
         path = Path(self.model_path).expanduser()
-        if not path.is_file():
+        if path.is_file():
+            self._verify_model_checksum(path)
+            return str(path)
+        if not self.allow_model_download:
             raise YoloWeightsError(
                 f"YOLO weights were not found at '{path}'. Put the licensed weights at that path, "
                 "update model_path, or set allow_model_download: true for an Ultralytics model "
                 "name."
+            )
+        if self.model_sha256 is not None:
+            raise YoloWeightsError(
+                f"Cannot verify model_sha256 for unresolved Ultralytics model name "
+                f"'{self.model_path}'. Use a local file path or an hf://owner/repo/file reference "
+                "so the weights can be verified before Ultralytics loads them."
+            )
+        return self.model_path
+
+    def _resolve_hugging_face_model(self) -> str:
+        repo_id, filename = _parse_hugging_face_reference(self.model_path)
+        if not self.allow_model_download:
+            raise YoloWeightsError(
+                f"Hugging Face model reference '{self.model_path}' requires "
+                "allow_model_download: true. Enable it only after reviewing the model source and "
+                "license, or configure a verified local weights path."
+            )
+
+        download = _import_hf_hub_download()
+        try:
+            downloaded_path = download(
+                repo_id=repo_id,
+                filename=filename,
+                revision=self.model_revision,
+            )
+        except Exception as exc:
+            revision_detail = f" at revision '{self.model_revision}'" if self.model_revision else ""
+            raise YoloWeightsError(
+                f"Could not download Hugging Face weights '{repo_id}/{filename}'"
+                f"{revision_detail}: {exc}. Check the repository, filename, pinned revision, "
+                "network access, and any required Hugging Face authentication or license "
+                "acceptance."
+            ) from exc
+
+        path = Path(downloaded_path).expanduser()
+        if not path.is_file():
+            raise YoloWeightsError(
+                f"Hugging Face reported downloaded weights at '{path}', but the file was not "
+                "found. Clear the affected cache entry and retry."
+            )
+        self._verify_model_checksum(path)
+        return str(path)
+
+    def _verify_model_checksum(self, path: Path) -> None:
+        if self.model_sha256 is None:
+            return
+        try:
+            digest = hashlib.sha256()
+            with path.open("rb") as weights_file:
+                for chunk in iter(lambda: weights_file.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            actual_sha256 = digest.hexdigest()
+        except OSError as exc:
+            raise YoloWeightsError(
+                f"Could not read YOLO weights '{path}' for SHA-256 verification: {exc}."
+            ) from exc
+        if actual_sha256 != self.model_sha256:
+            raise YoloWeightsError(
+                f"SHA-256 mismatch for YOLO weights '{path}'. Expected {self.model_sha256}, "
+                f"but found {actual_sha256}. Do not load this file; remove the cached copy and "
+                "download the pinned revision again."
             )
 
     def _validate_model_classes(self, names: Mapping[int, str]) -> None:
@@ -543,6 +744,32 @@ def _import_yolo() -> Callable[[str], Any]:
     return YOLO
 
 
+def _import_hf_hub_download() -> Callable[..., str]:
+    try:
+        from huggingface_hub import hf_hub_download
+    except ImportError as exc:  # pragma: no cover - project requirements include the dependency
+        raise YoloDependencyError(
+            "huggingface-hub is required for hf:// model references. Install the project "
+            "requirements or run `pip install huggingface-hub`, then retry."
+        ) from exc
+    return hf_hub_download
+
+
+def _parse_hugging_face_reference(reference: str) -> tuple[str, str]:
+    path = reference.removeprefix(_HF_MODEL_PREFIX)
+    parts = path.split("/")
+    if (
+        len(parts) < 3
+        or any(not part or part in {".", ".."} for part in parts)
+        or any(character in path for character in ("\\", "?", "#"))
+    ):
+        raise YoloWeightsError(
+            f"Invalid Hugging Face model reference '{reference}'. Expected "
+            "hf://owner/repo/file, with an optional nested file path and no query or fragment."
+        )
+    return "/".join(parts[:2]), "/".join(parts[2:])
+
+
 def _normalise_names(names: Any) -> dict[int, str]:
     if isinstance(names, Mapping):
         return {int(class_id): str(name) for class_id, name in names.items()}
@@ -605,6 +832,23 @@ def _canonical_thresholds(
             raw_threshold, f"class_thresholds.{raw_name}"
         )
     return canonical_thresholds
+
+
+def _optional_string(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalised = str(value).strip()
+    return normalised or None
+
+
+def _validate_sha256(value: str | None) -> str | None:
+    normalised = _optional_string(value)
+    if normalised is None:
+        return None
+    normalised = normalised.casefold()
+    if not _SHA256_PATTERN.fullmatch(normalised):
+        raise ValueError("model_sha256 must be exactly 64 hexadecimal characters.")
+    return normalised
 
 
 def _validate_threshold(value: float, name: str) -> float:

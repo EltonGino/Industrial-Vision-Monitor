@@ -41,6 +41,7 @@ from src.detection.person_pipeline import (
 from src.detection.results import (
     DetailedDetectionResult,
     DetectionRequest,
+    DetectionView,
     RejectedDetection,
     detailed_result_from_detections,
 )
@@ -55,6 +56,7 @@ from src.detection.yolo_detector import (
 __all__ = [
     "Detection",
     "DetectionRequest",
+    "DetectionView",
     "DetailedDetectionResult",
     "Detector",
     "CoordinateMode",

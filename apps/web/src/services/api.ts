@@ -1,10 +1,13 @@
 import type {
+  ArtifactAvailability,
   DashboardData,
   EventRecord,
+  IncidentsArtifact,
   ProcessVideoInput,
   ProcessingMetrics,
   RunStatus,
   ScreenshotRecord,
+  TrackingDiagnosticsArtifact,
   VideoLinks,
   VideoRun,
   WorkerProfile,
@@ -141,7 +144,18 @@ function resultPath(
   if (typeof linkedPath === "string" && linkedPath.trim()) {
     return linkedPath;
   }
-  return `/videos/${encodeURIComponent(videoId)}/${key.replace("annotated_video", "annotated-video")}`;
+  const routeName: Record<keyof VideoLinks, string> = {
+    self: "",
+    events: "events",
+    workers: "workers",
+    metrics: "metrics",
+    screenshots: "screenshots",
+    annotated_video: "annotated-video",
+    detection_diagnostics: "detection-diagnostics",
+    incidents: "incidents",
+    tracking_diagnostics: "tracking-diagnostics",
+  };
+  return `/videos/${encodeURIComponent(videoId)}/${routeName[key]}`;
 }
 
 function unwrapArray<T>(
@@ -192,6 +206,44 @@ function normalizeScreenshots(payload: unknown): ScreenshotRecord[] {
   );
 }
 
+function normalizeIncidents(payload: unknown): IncidentsArtifact {
+  if (!payload || typeof payload !== "object") {
+    throw new ApiError("The API returned an invalid incidents payload.");
+  }
+  const artifact = payload as Partial<IncidentsArtifact>;
+  if (
+    !Array.isArray(artifact.incidents) ||
+    typeof artifact.video_id !== "string" ||
+    typeof artifact.raw_event_count !== "number"
+  ) {
+    throw new ApiError("The API returned an invalid incidents payload.");
+  }
+  return artifact as IncidentsArtifact;
+}
+
+function normalizeTrackingDiagnostics(
+  payload: unknown,
+): TrackingDiagnosticsArtifact {
+  if (!payload || typeof payload !== "object") {
+    throw new ApiError(
+      "The API returned an invalid tracking diagnostics payload.",
+    );
+  }
+  const artifact = payload as Partial<TrackingDiagnosticsArtifact>;
+  if (
+    typeof artifact.video_id !== "string" ||
+    typeof artifact.enabled !== "boolean" ||
+    !artifact.summary ||
+    !Array.isArray(artifact.tracks) ||
+    !Array.isArray(artifact.probable_fragmentations)
+  ) {
+    throw new ApiError(
+      "The API returned an invalid tracking diagnostics payload.",
+    );
+  }
+  return artifact as TrackingDiagnosticsArtifact;
+}
+
 export async function checkApiHealth(signal?: AbortSignal): Promise<void> {
   await requestJson<{ status: string }>("/health", { signal });
 }
@@ -204,6 +256,10 @@ export async function processVideo(
   formData.append("detector", input.detector);
   formData.append("tracker", input.tracker);
   formData.append("person_preset", input.personPreset);
+  if (input.cameraProfile !== "none") {
+    formData.append("camera_profile", input.cameraProfile);
+  }
+  formData.append("annotation_mode", input.annotationMode);
   formData.append(
     "enable_tiled_person_detection",
     String(input.enableTiledPersonDetection),
@@ -253,6 +309,10 @@ export async function loadDashboardData(
   videoId: string,
   links: VideoLinks,
 ): Promise<DashboardData> {
+  const auxiliaryResults = Promise.allSettled([
+    requestJson<unknown>(resultPath(videoId, links, "incidents")),
+    requestJson<unknown>(resultPath(videoId, links, "tracking_diagnostics")),
+  ]);
   const [metricsPayload, workersPayload, eventsPayload, screenshotsPayload] =
     await Promise.all([
       requestJson<ProcessingMetrics | { metrics: ProcessingMetrics }>(
@@ -262,6 +322,7 @@ export async function loadDashboardData(
       requestJson<unknown>(resultPath(videoId, links, "events")),
       requestJson<unknown>(resultPath(videoId, links, "screenshots")),
     ]);
+  const [incidentsResult, trackingDiagnosticsResult] = await auxiliaryResults;
 
   const metrics =
     "metrics" in metricsPayload ? metricsPayload.metrics : metricsPayload;
@@ -273,12 +334,86 @@ export async function loadDashboardData(
     throw new ApiError("The API returned an invalid metrics payload.");
   }
 
+  let incidents: IncidentsArtifact | null = null;
+  let trackingDiagnostics: TrackingDiagnosticsArtifact | null = null;
+  let incidentsAvailability: ArtifactAvailability = "error";
+  let trackingAvailability: ArtifactAvailability = "error";
+  const compatibilityMessages: string[] = [];
+
+  if (incidentsResult.status === "fulfilled") {
+    try {
+      incidents = normalizeIncidents(incidentsResult.value);
+      incidentsAvailability = "available";
+    } catch (error) {
+      compatibilityMessages.push(
+        `Grouped incidents could not be loaded: ${messageFromUnknown(error)}`,
+      );
+    }
+  } else if (
+    incidentsResult.reason instanceof ApiError &&
+    incidentsResult.reason.status === 404
+  ) {
+    incidentsAvailability = "legacy_unavailable";
+    compatibilityMessages.push(
+      "This legacy run has no grouped incident artifact. Raw audit events remain available; reprocess the video for operator incident views.",
+    );
+  } else {
+    compatibilityMessages.push(
+      `Grouped incidents could not be loaded: ${messageFromUnknown(incidentsResult.reason)}`,
+    );
+  }
+
+  if (trackingDiagnosticsResult.status === "fulfilled") {
+    try {
+      trackingDiagnostics = normalizeTrackingDiagnostics(
+        trackingDiagnosticsResult.value,
+      );
+      trackingAvailability = "available";
+    } catch (error) {
+      compatibilityMessages.push(
+        `Tracking diagnostics could not be loaded: ${messageFromUnknown(error)}`,
+      );
+    }
+  } else if (
+    trackingDiagnosticsResult.reason instanceof ApiError &&
+    trackingDiagnosticsResult.reason.status === 404
+  ) {
+    trackingAvailability = "legacy_unavailable";
+    compatibilityMessages.push(
+      "This run has no tracking-quality artifact. It may be a legacy run or diagnostics may have been disabled; track profiles remain available.",
+    );
+  } else {
+    compatibilityMessages.push(
+      `Tracking diagnostics could not be loaded: ${messageFromUnknown(trackingDiagnosticsResult.reason)}`,
+    );
+  }
+
+  const workers = unwrapArray<WorkerProfile>(workersPayload, "workers");
+  const events = unwrapArray<EventRecord>(eventsPayload, "events");
+  if (incidents && incidents.raw_event_count !== events.length) {
+    compatibilityMessages.push(
+      `Artifact integrity notice: incidents.json references ${incidents.raw_event_count} raw events, while the API returned ${events.length}.`,
+    );
+  }
+
   return {
     metrics,
-    workers: unwrapArray<WorkerProfile>(workersPayload, "workers"),
-    events: unwrapArray<EventRecord>(eventsPayload, "events"),
+    workers,
+    events,
     screenshots: normalizeScreenshots(screenshotsPayload),
+    incidents: incidents?.incidents ?? [],
+    incidentRawEventCount: incidents?.raw_event_count ?? null,
+    trackingDiagnostics,
+    artifactAvailability: {
+      incidents: incidentsAvailability,
+      trackingDiagnostics: trackingAvailability,
+    },
+    compatibilityMessages,
   };
+}
+
+function messageFromUnknown(error: unknown): string {
+  return error instanceof Error ? error.message : "Unknown API error.";
 }
 
 export function annotatedVideoUrl(videoId: string, links: VideoLinks): string {

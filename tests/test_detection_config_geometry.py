@@ -48,6 +48,54 @@ def test_checked_person_presets_and_enum_input_match_milestone_contract() -> Non
     assert accuracy.as_dict()["nms_containment_threshold"] == 0.9
     assert baseline.preset is PersonPresetName.BASELINE
     assert baseline.detector_profile == "yolo_world"
+    assert balanced.camera_profile is None
+    assert balanced.rois == ()
+    assert balanced.fixture_exclusions == ()
+    assert balanced.as_dict()["camera_profile"] is None
+    assert balanced.as_dict()["fixture_exclusions"] == []
+
+
+def test_camera_fixture_profile_is_opt_in_normalized_and_serialized() -> None:
+    document = _detection_config()
+
+    selected = person_config_from_mapping(
+        document,
+        preset="balanced",
+        overrides=PersonConfigOverrides(camera_profile="mendeley_te7"),
+    )
+
+    assert selected.camera_profile == "mendeley_te7"
+    assert selected.roi_enabled is False
+    assert selected.rois == ()
+    assert len(selected.fixture_exclusions) == 2
+    machine_exclusion, reflection_exclusion = selected.fixture_exclusions
+    assert machine_exclusion.name == "upper_left_machine_fixture"
+    assert machine_exclusion.rectangle == (0.091, 0.112, 0.1175, 0.195)
+    assert machine_exclusion.coverage_threshold == 0.8
+    assert reflection_exclusion.name == "right_door_reflection"
+    assert reflection_exclusion.rectangle == (0.94, 0.24, 0.995, 0.45)
+    assert reflection_exclusion.coverage_threshold == 0.8
+    assert selected.as_dict()["rois"] == []
+    assert selected.as_dict()["fixture_exclusions"] == [
+        {
+            "name": "upper_left_machine_fixture",
+            "rectangle": [0.091, 0.112, 0.1175, 0.195],
+            "coordinate_mode": "normalized",
+            "coverage_threshold": 0.8,
+        },
+        {
+            "name": "right_door_reflection",
+            "rectangle": [0.94, 0.24, 0.995, 0.45],
+            "coordinate_mode": "normalized",
+            "coverage_threshold": 0.8,
+        },
+    ]
+
+    with pytest.raises(ValueError, match="Unknown person camera profile 'other-camera'"):
+        person_config_from_mapping(
+            document,
+            overrides=PersonConfigOverrides(camera_profile="other-camera"),
+        )
 
 
 def test_person_overrides_are_typed_and_validated_at_api_bounds() -> None:

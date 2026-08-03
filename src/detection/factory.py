@@ -45,6 +45,11 @@ def detector_from_config(config: Mapping[str, Any]) -> Detector:
         raise ValueError(
             f"Detection profile '{active}' is disabled. Enable it or select another detector."
         )
+    if profile.get("require_model_sha256") is True and not profile.get("model_sha256"):
+        raise ValueError(
+            f"Detection profile '{active}' requires model_sha256 before it can be selected. "
+            "Record the exact approved artifact digest instead of loading mutable local weights."
+        )
 
     global_thresholds = _validated_threshold_mapping(
         section.get("class_thresholds", {}), "detection.class_thresholds"
@@ -59,7 +64,9 @@ def detector_from_config(config: Mapping[str, Any]) -> Detector:
         return create_detector(detector_type)
 
     options = {
-        key: value for key, value in profile.items() if key not in {"enabled", "notes", "type"}
+        key: value
+        for key, value in profile.items()
+        if key not in {"enabled", "notes", "require_model_sha256", "type"}
     }
     options.setdefault("confidence_threshold", section.get("confidence_threshold", 0.5))
     if global_thresholds or profile_thresholds:

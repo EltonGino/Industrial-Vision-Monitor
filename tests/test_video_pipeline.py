@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
 
-from src.video.process_video import process_video
+from src.video.process_video import _detector_effective_config, process_video
 
 
 def _write_test_video(path: Path, frames: int = 20) -> None:
@@ -46,6 +47,10 @@ def test_pipeline_processes_complete_video_and_writes_run_contract(tmp_path: Pat
     metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
     workers = json.loads((run_dir / "workers.json").read_text(encoding="utf-8"))
     events = json.loads((run_dir / "events.json").read_text(encoding="utf-8"))["events"]
+    incidents = json.loads((run_dir / "incidents.json").read_text(encoding="utf-8"))
+    tracking = json.loads(
+        (run_dir / "tracking_diagnostics.json").read_text(encoding="utf-8")
+    )
 
     assert result["frames"] == 20
     assert metrics["total_frames"] == metrics["processed_frames"] == 20
@@ -53,6 +58,27 @@ def test_pipeline_processes_complete_video_and_writes_run_contract(tmp_path: Pat
     assert metrics["peak_confirmed_tracks"] <= metrics["confirmed_track_ids_total"]
     assert workers["video_id"] == "integration"
     assert any(event["event_type"] == "missing_vest" for event in events)
+    assert incidents["raw_event_count"] == len(events)
+    assert metrics["incidents_total"] == len(incidents["incidents"])
+    missing_vest = next(
+        incident
+        for incident in incidents["incidents"]
+        if incident["incident_type"] == "missing_ppe"
+        and incident["ppe_item"] == "vest"
+    )
+    worker = next(item for item in workers["workers"] if item["track_id"] == 1)
+    vest = worker["ppe_profile"]["vest"]
+    assert vest["current_observation"]["status"] == "missing"
+    assert vest["current_observation"]["reason"] == "explicit_negative_detection"
+    assert vest["track_conclusion"]["status"] == "missing"
+    assert vest["track_conclusion"]["end_reason"] == "processing_completed"
+    assert vest["track_conclusion"]["ever_confirmed_missing"] is True
+    assert vest["incident"]["incident_id"] == missing_vest["incident_id"]
+    assert vest["incident"]["state"] == "active"
+    assert tracking["summary"]["identity_switches"] is None
+    assert tracking["summary"]["peak_confirmed_tracks_visible"] <= tracking["summary"][
+        "confirmed_track_ids_total"
+    ]
     assert list((run_dir / "screenshots").glob("*.jpg"))
     assert (run_dir / "annotated_video.mp4").stat().st_size > 0
     assert "status=completed" in (run_dir / "logs/processing.log").read_text(encoding="utf-8")
@@ -70,6 +96,22 @@ def test_pipeline_never_silently_replaces_missing_input(tmp_path: Path) -> None:
         )
 
     assert not (tmp_path / "events.json").exists()
+
+
+def test_detector_effective_config_discloses_only_allowed_class_thresholds() -> None:
+    detector = SimpleNamespace(
+        name="ppe-test",
+        confidence_threshold=0.35,
+        class_thresholds={"vest": 0.45, "person": 0.5, "vehicle": 0.45},
+        output_classes=frozenset({"vest"}),
+        absence_inference_items=frozenset(),
+    )
+
+    payload = _detector_effective_config(detector)
+
+    assert payload["confidence_threshold"] == 0.35
+    assert payload["output_classes"] == ["vest"]
+    assert payload["class_thresholds"] == {"vest": 0.45}
 
 
 def test_tentative_tracks_do_not_create_worker_profiles_or_safety_events(

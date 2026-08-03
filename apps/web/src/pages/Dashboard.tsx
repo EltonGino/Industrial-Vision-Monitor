@@ -3,12 +3,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { AlertsTable } from "../components/AlertsTable";
 import { EventTimeline } from "../components/EventTimeline";
+import { IncidentTimeline } from "../components/IncidentTimeline";
 import { MetricsCards } from "../components/MetricsCards";
 import {
   ProcessingStatus,
   type DisplayRunStatus,
 } from "../components/ProcessingStatus";
 import { ScreenshotGallery } from "../components/ScreenshotGallery";
+import { TrackingQualityPanel } from "../components/TrackingQualityPanel";
 import {
   UploadPanel,
   type AdvancedAccuracyFormState,
@@ -24,6 +26,8 @@ import {
   processVideo,
 } from "../services/api";
 import type {
+  AnnotationModeChoice,
+  CameraProfileChoice,
   DashboardData,
   DetectorChoice,
   PersonPresetChoice,
@@ -34,6 +38,7 @@ import type {
 type ConnectionState = "checking" | "online" | "offline";
 
 const DEFAULT_ADVANCED_ACCURACY: AdvancedAccuracyFormState = {
+  cameraProfile: "none",
   personConfidence: "",
   personImageSize: "",
   enableTiledPersonDetection: false,
@@ -54,6 +59,8 @@ interface SubmittedOptions {
   detector: DetectorChoice;
   tracker: TrackerChoice;
   personPreset: PersonPresetChoice;
+  annotationMode: AnnotationModeChoice;
+  cameraProfile: CameraProfileChoice;
   tiledPersonDetection: boolean;
   detectionDiagnostics: boolean;
 }
@@ -101,6 +108,8 @@ export function Dashboard() {
   const [maxFrames, setMaxFrames] = useState("");
   const [personPreset, setPersonPreset] =
     useState<PersonPresetChoice>("balanced");
+  const [annotationMode, setAnnotationMode] =
+    useState<AnnotationModeChoice>("operator");
   const [advancedAccuracy, setAdvancedAccuracy] =
     useState<AdvancedAccuracyFormState>(DEFAULT_ADVANCED_ACCURACY);
   const [submittedOptions, setSubmittedOptions] =
@@ -279,6 +288,8 @@ export function Dashboard() {
       detector,
       tracker,
       personPreset,
+      annotationMode,
+      cameraProfile: advancedAccuracy.cameraProfile,
       tiledPersonDetection: advancedAccuracy.enableTiledPersonDetection,
       detectionDiagnostics: advancedAccuracy.enableDetectionDiagnostics,
     });
@@ -291,6 +302,8 @@ export function Dashboard() {
         tracker,
         maxFrames: frameLimit,
         personPreset,
+        annotationMode,
+        cameraProfile: advancedAccuracy.cameraProfile,
         personConfidence,
         personImageSize,
         enableTiledPersonDetection: advancedAccuracy.enableTiledPersonDetection,
@@ -408,6 +421,7 @@ export function Dashboard() {
         tracker={tracker}
         maxFrames={maxFrames}
         personPreset={personPreset}
+        annotationMode={annotationMode}
         advancedAccuracy={advancedAccuracy}
         disabled={busy}
         error={formError}
@@ -429,6 +443,10 @@ export function Dashboard() {
           }));
           setFormError(null);
         }}
+        onAnnotationModeChange={(value) => {
+          setAnnotationMode(value);
+          setFormError(null);
+        }}
         onAdvancedAccuracyChange={(value) => {
           setAdvancedAccuracy(value);
           setFormError(null);
@@ -442,6 +460,10 @@ export function Dashboard() {
         detector={submittedOptions?.detector ?? detector}
         tracker={submittedOptions?.tracker ?? tracker}
         personPreset={submittedOptions?.personPreset ?? personPreset}
+        annotationMode={submittedOptions?.annotationMode ?? annotationMode}
+        cameraProfile={
+          submittedOptions?.cameraProfile ?? advancedAccuracy.cameraProfile
+        }
         tiledPersonDetection={
           submittedOptions?.tiledPersonDetection ??
           advancedAccuracy.enableTiledPersonDetection
@@ -457,7 +479,30 @@ export function Dashboard() {
         onRefresh={() => void handleRefresh()}
       />
 
+      {data && data.compatibilityMessages.length > 0 ? (
+        <div className="compatibility-banner" role="status">
+          <AlertTriangle size={19} aria-hidden="true" />
+          <div>
+            <strong>Compatibility notice</strong>
+            <ul>
+              {data.compatibilityMessages.map((message) => (
+                <li key={message}>{message}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      ) : null}
+
       <MetricsCards metrics={data?.metrics ?? null} />
+
+      <IncidentTimeline
+        key={`incidents-${run?.video_id ?? "none"}`}
+        incidents={data?.incidents ?? []}
+        availability={
+          data?.artifactAvailability.incidents ?? "legacy_unavailable"
+        }
+        hasRun={resultsReady}
+      />
 
       <section className="main-grid">
         <div className="left-stack">
@@ -467,13 +512,30 @@ export function Dashboard() {
             videoId={run?.video_id ?? null}
           />
           <ScreenshotGallery
+            key={`evidence-${run?.video_id ?? "none"}`}
             screenshots={data?.screenshots ?? []}
             events={data?.events ?? []}
+            incidents={data?.incidents ?? []}
+            incidentAvailability={
+              data?.artifactAvailability.incidents ?? "legacy_unavailable"
+            }
             hasRun={resultsReady}
           />
         </div>
         <div className="right-stack">
-          <WorkerPpeCards workers={data?.workers ?? []} hasRun={resultsReady} />
+          <WorkerPpeCards
+            key={`workers-${run?.video_id ?? "none"}`}
+            workers={data?.workers ?? []}
+            hasRun={resultsReady}
+          />
+          <TrackingQualityPanel
+            diagnostics={data?.trackingDiagnostics ?? null}
+            availability={
+              data?.artifactAvailability.trackingDiagnostics ??
+              "legacy_unavailable"
+            }
+            hasRun={resultsReady}
+          />
           <EventTimeline events={data?.events ?? []} hasRun={resultsReady} />
         </div>
       </section>

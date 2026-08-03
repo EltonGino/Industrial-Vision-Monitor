@@ -6,10 +6,13 @@ import {
   Gauge,
   LoaderCircle,
   RefreshCw,
+  ScanSearch,
   ShieldCheck,
 } from "lucide-react";
 
 import type {
+  AnnotationModeChoice,
+  CameraProfileChoice,
   DetectorChoice,
   PersonPresetChoice,
   ProcessingMetrics,
@@ -25,6 +28,8 @@ interface ProcessingStatusProps {
   detector: DetectorChoice;
   tracker: TrackerChoice;
   personPreset: PersonPresetChoice;
+  cameraProfile: CameraProfileChoice;
+  annotationMode: AnnotationModeChoice;
   tiledPersonDetection: boolean;
   detectionDiagnostics: boolean;
   metrics: ProcessingMetrics | null;
@@ -77,6 +82,8 @@ export function ProcessingStatus({
   detector,
   tracker,
   personPreset,
+  cameraProfile,
+  annotationMode,
   tiledPersonDetection,
   detectionDiagnostics,
   metrics,
@@ -135,6 +142,11 @@ export function ProcessingStatus({
           <strong>{personPreset}</strong>
         </div>
         <div className="status-row">
+          <ScanSearch size={17} aria-hidden="true" />
+          <span>Annotation</span>
+          <strong>{annotationMode}</strong>
+        </div>
+        <div className="status-row">
           <Database size={17} aria-hidden="true" />
           <span>Run</span>
           <strong title={videoId ?? undefined}>
@@ -143,13 +155,22 @@ export function ProcessingStatus({
         </div>
       </div>
 
-      {tiledPersonDetection || detectionDiagnostics ? (
+      {tiledPersonDetection ||
+      detectionDiagnostics ||
+      cameraProfile !== "none" ||
+      annotationMode === "diagnostic" ? (
         <div className="run-option-summary" role="note">
+          {cameraProfile === "mendeley_te7" ? (
+            <span>Camera profile: Mendeley TE7 fixed camera</span>
+          ) : null}
           {tiledPersonDetection ? (
             <span>Tiled person detection enabled</span>
           ) : null}
           {detectionDiagnostics ? (
             <span>Single-frame diagnostics enabled</span>
+          ) : null}
+          {annotationMode === "diagnostic" ? (
+            <span>Diagnostic video overlay enabled</span>
           ) : null}
         </div>
       ) : null}

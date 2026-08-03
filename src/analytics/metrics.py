@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -34,7 +35,16 @@ class ProcessingMetrics(BaseModel):
     severity_counts: dict[str, int]
     ppe_status_counts: dict[str, int]
     event_type_counts: dict[str, int]
+    incidents_total: int = Field(default=0, ge=0)
+    total_incidents: int = Field(default=0, ge=0)
+    active_incidents: int = Field(default=0, ge=0)
+    confirmed_missing_ppe_incidents: int = Field(default=0, ge=0)
+    restricted_zone_incidents: int = Field(default=0, ge=0)
+    incident_severity_counts: dict[str, int] = Field(default_factory=dict)
+    incident_type_counts: dict[str, int] = Field(default_factory=dict)
+    tracking_quality: dict[str, Any] | None = None
     person_detection: dict[str, Any] | None = None
+    ppe_detection: dict[str, Any] | None = None
     notes: list[str] = Field(default_factory=list)
 
 
@@ -54,6 +64,9 @@ def summarize_metrics(
     events: list[Event],
     peak_confirmed_tracks: int | None = None,
     person_detection: dict[str, Any] | None = None,
+    ppe_detection: dict[str, Any] | None = None,
+    incidents: Sequence[Any] | None = None,
+    tracking_quality: dict[str, Any] | None = None,
     notes: list[str] | None = None,
 ) -> ProcessingMetrics:
     severity_counts = Counter(str(event.severity.value) for event in events)
@@ -62,6 +75,27 @@ def summarize_metrics(
     for worker in workers:
         for state in worker.ppe_profile.values():
             ppe_status_counts[str(state.status.value)] += 1
+    incident_records = list(incidents or ())
+    incident_severity_counts = Counter(
+        str(_incident_value(incident, "severity") or "unknown") for incident in incident_records
+    )
+    incident_type_counts = Counter(
+        str(_incident_value(incident, "incident_type") or "unknown")
+        for incident in incident_records
+    )
+    active_incidents = sum(
+        str(_incident_value(incident, "state") or "") == "active"
+        for incident in incident_records
+    )
+    confirmed_missing_ppe_incidents = sum(
+        str(_incident_value(incident, "incident_type") or "").startswith("missing")
+        or _incident_value(incident, "ppe_item") is not None
+        for incident in incident_records
+    )
+    restricted_zone_incidents = sum(
+        str(_incident_value(incident, "incident_type") or "").startswith("restricted_zone")
+        for incident in incident_records
+    )
 
     duration_seconds = frame_count / source_fps if source_fps > 0 else 0.0
     processing_fps = frame_count / elapsed_seconds if elapsed_seconds > 0 else 0.0
@@ -72,16 +106,12 @@ def summarize_metrics(
     }
     confirmed_track_ids_total = len(workers)
     resolved_peak = (
-        confirmed_track_ids_total
-        if peak_confirmed_tracks is None
-        else int(peak_confirmed_tracks)
+        confirmed_track_ids_total if peak_confirmed_tracks is None else int(peak_confirmed_tracks)
     )
     if resolved_peak < 0:
         raise ValueError("peak_confirmed_tracks must be non-negative")
     if resolved_peak > confirmed_track_ids_total:
-        raise ValueError(
-            "peak_confirmed_tracks cannot exceed confirmed_track_ids_total"
-        )
+        raise ValueError("peak_confirmed_tracks cannot exceed confirmed_track_ids_total")
     return ProcessingMetrics(
         video_id=video_id,
         input_path=input_path,
@@ -109,6 +139,23 @@ def summarize_metrics(
         severity_counts=dict(severity_counts),
         ppe_status_counts=dict(ppe_status_counts),
         event_type_counts=dict(event_type_counts),
+        incidents_total=len(incident_records),
+        total_incidents=len(incident_records),
+        active_incidents=active_incidents,
+        confirmed_missing_ppe_incidents=confirmed_missing_ppe_incidents,
+        restricted_zone_incidents=restricted_zone_incidents,
+        incident_severity_counts=dict(incident_severity_counts),
+        incident_type_counts=dict(incident_type_counts),
+        tracking_quality=tracking_quality,
         person_detection=person_detection,
+        ppe_detection=ppe_detection,
         notes=notes or [],
     )
+
+
+def _incident_value(incident: Any, name: str) -> Any:
+    if isinstance(incident, Mapping):
+        value = incident.get(name)
+    else:
+        value = getattr(incident, name, None)
+    return getattr(value, "value", value)

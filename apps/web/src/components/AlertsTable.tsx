@@ -62,13 +62,18 @@ export function AlertsTable({ events, hasRun }: AlertsTableProps) {
     <section className="panel table-panel" aria-labelledby="events-table-title">
       <div className="section-heading table-heading">
         <div>
-          <p className="eyebrow">Review</p>
-          <h2 id="events-table-title">Events and alerts</h2>
+          <p className="eyebrow">Raw audit view</p>
+          <h2 id="events-table-title">Audit event records</h2>
         </div>
         <span className="result-count" aria-live="polite">
           {filteredEvents.length} of {events.length}
         </span>
       </div>
+
+      <p className="worker-profile-note">
+        These low-level transitions are retained for traceability. Multiple rows
+        can belong to one grouped operator incident.
+      </p>
 
       <div className="event-filters" aria-label="Event filters">
         <label>

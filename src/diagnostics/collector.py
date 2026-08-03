@@ -66,6 +66,7 @@ class DetectionDiagnosticsCollector:
     _accepted_before_fusion: int = 0
     _rejected_by_confidence: int = 0
     _rejected_by_internal_tile_boundary: int = 0
+    _rejected_by_camera_exclusion: int = 0
     _fused_duplicates: int = 0
     _tracker_detections: int = 0
     _tentative_tracks_created: int = 0
@@ -83,6 +84,7 @@ class DetectionDiagnosticsCollector:
         accepted_before_fusion: Sequence[Detection] = (),
         rejected_by_confidence: Sequence[Detection] = (),
         rejected_by_internal_tile_boundary: Sequence[Detection] = (),
+        rejected_by_camera_exclusion: Sequence[Detection] = (),
         removed_by_fusion: Sequence[Detection] = (),
         tracker_detections: Sequence[Detection] = (),
         tentative_tracks: Sequence[Track] = (),
@@ -101,6 +103,7 @@ class DetectionDiagnosticsCollector:
         self._rejected_by_internal_tile_boundary += len(
             rejected_by_internal_tile_boundary
         )
+        self._rejected_by_camera_exclusion += len(rejected_by_camera_exclusion)
         self._fused_duplicates += len(removed_by_fusion)
         self._tracker_detections += len(tracker_detections)
         self._tentative_tracks_created += tentative_tracks_created
@@ -124,6 +127,9 @@ class DetectionDiagnosticsCollector:
                 "rejected_by_internal_tile_boundary": _detection_records(
                     rejected_by_internal_tile_boundary
                 ),
+                "rejected_by_camera_exclusion": _detection_records(
+                    rejected_by_camera_exclusion
+                ),
                 "removed_by_fusion": _detection_records(removed_by_fusion),
                 "tracker_detections": _detection_records(tracker_detections),
                 "tentative_tracks": _track_records(tentative_tracks),
@@ -146,6 +152,7 @@ class DetectionDiagnosticsCollector:
             "rejected_by_internal_tile_boundary": (
                 self._rejected_by_internal_tile_boundary
             ),
+            "rejected_by_camera_exclusion": self._rejected_by_camera_exclusion,
             "fused_duplicates": self._fused_duplicates,
             "tentative_tracks_created": self._tentative_tracks_created,
             "confirmed_tracks_created": self._confirmed_tracks_created,
@@ -203,6 +210,13 @@ def _detection_records(detections: Iterable[Detection]) -> list[dict[str, Any]]:
             "intersection_over_smaller": detection.metadata.get(
                 "intersection_over_smaller"
             ),
+            "camera_profile": detection.metadata.get("camera_profile"),
+            "exclusion_region": detection.metadata.get("exclusion_region"),
+            "exclusion_coverage": detection.metadata.get("coverage"),
+            "exclusion_coverage_threshold": detection.metadata.get(
+                "coverage_threshold"
+            ),
+            "exclusion_region_bbox": detection.metadata.get("region_bbox"),
         }
         for detection in detections
     ]

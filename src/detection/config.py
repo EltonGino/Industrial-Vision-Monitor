@@ -141,6 +141,58 @@ class PersonTileConfig:
 
 
 @dataclass(frozen=True)
+class PersonFixtureExclusionConfig:
+    """A normalized camera fixture region that can suppress covered person boxes."""
+
+    name: str
+    rectangle: tuple[float, float, float, float]
+    coverage_threshold: float = 0.8
+
+    def __post_init__(self) -> None:
+        if not self.name.strip():
+            raise ValueError("Camera fixture exclusion name must not be blank.")
+        x1, y1, x2, y2 = self.rectangle
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError(
+                f"Camera fixture exclusion '{self.name}' rectangle must have positive area."
+            )
+        if any(value < 0.0 or value > 1.0 for value in self.rectangle):
+            raise ValueError(
+                f"Camera fixture exclusion '{self.name}' coordinates must be normalized "
+                "between 0 and 1."
+            )
+        if not 0.0 < self.coverage_threshold <= 1.0:
+            raise ValueError(
+                f"Camera fixture exclusion '{self.name}' coverage threshold must be greater "
+                "than 0 and at most 1."
+            )
+
+    @classmethod
+    def from_mapping(cls, payload: Mapping[str, Any]) -> PersonFixtureExclusionConfig:
+        name = str(payload.get("name", "")).strip()
+        raw_rectangle = payload.get("rectangle")
+        if (
+            not isinstance(raw_rectangle, Sequence)
+            or isinstance(raw_rectangle, str | bytes)
+            or len(raw_rectangle) != 4
+        ):
+            raise ValueError(
+                f"Camera fixture exclusion '{name or '<unnamed>'}' requires a normalized "
+                "rectangle [x1, y1, x2, y2]."
+            )
+        coordinate_mode = str(payload.get("coordinate_mode", "normalized")).casefold()
+        if coordinate_mode != CoordinateMode.NORMALIZED.value:
+            raise ValueError(
+                f"Camera fixture exclusion '{name or '<unnamed>'}' must use normalized coordinates."
+            )
+        return cls(
+            name=name,
+            rectangle=tuple(float(value) for value in raw_rectangle),
+            coverage_threshold=float(payload.get("coverage_threshold", 0.8)),
+        )
+
+
+@dataclass(frozen=True)
 class PersonConfigOverrides:
     confidence_threshold: float | None = None
     image_size: ImageSize = None
@@ -151,6 +203,7 @@ class PersonConfigOverrides:
     roi_enabled: bool | None = None
     nms_iou_threshold: float | None = None
     nms_containment_threshold: float | None = None
+    camera_profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +218,8 @@ class PersonPipelineConfig:
     rois: tuple[PersonROIConfig, ...]
     nms_iou_threshold: float = 0.5
     nms_containment_threshold: float = 0.9
+    camera_profile: str | None = None
+    fixture_exclusions: tuple[PersonFixtureExclusionConfig, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.detector_profile.strip():
@@ -178,6 +233,13 @@ class PersonPipelineConfig:
         roi_names = [roi.name for roi in self.rois]
         if len(set(roi_names)) != len(roi_names):
             raise ValueError("Person ROI names must be unique.")
+        exclusion_names = [region.name for region in self.fixture_exclusions]
+        if len(set(exclusion_names)) != len(exclusion_names):
+            raise ValueError("Camera fixture exclusion names must be unique within a profile.")
+        if self.camera_profile is None and self.fixture_exclusions:
+            raise ValueError("Camera fixture exclusions require a selected camera profile.")
+        if self.camera_profile is not None and not self.camera_profile.strip():
+            raise ValueError("Person camera profile must not be blank.")
         if not self.full_frame:
             raise ValueError(
                 "The dedicated person pipeline requires the full-frame pass; tiles and ROIs "
@@ -214,6 +276,16 @@ class PersonPipelineConfig:
             ],
             "nms_iou_threshold": self.nms_iou_threshold,
             "nms_containment_threshold": self.nms_containment_threshold,
+            "camera_profile": self.camera_profile,
+            "fixture_exclusions": [
+                {
+                    "name": region.name,
+                    "rectangle": list(region.rectangle),
+                    "coordinate_mode": CoordinateMode.NORMALIZED.value,
+                    "coverage_threshold": region.coverage_threshold,
+                }
+                for region in self.fixture_exclusions
+            ],
         }
 
 
@@ -310,6 +382,13 @@ def person_config_from_mapping(
         _override(selected_overrides.tile_overlap, tile_payload.get("overlap", 0.2))
     )
 
+    raw_camera_profile = _override(
+        selected_overrides.camera_profile,
+        values.get("camera_profile"),
+    )
+    camera_profile = _normalise_camera_profile(raw_camera_profile)
+    camera_profile_payload = _camera_profile_payload(person_section, camera_profile)
+
     raw_rois = person_section.get("rois", ())
     if not isinstance(raw_rois, Sequence) or isinstance(raw_rois, str | bytes):
         raise ValueError("detection.person_pipeline.rois must be a sequence.")
@@ -327,6 +406,10 @@ def person_config_from_mapping(
     )
     if roi_enabled and not any(roi.enabled for roi in rois):
         raise ValueError("ROI person inference requires at least one ROI to be enabled.")
+    fixture_exclusions = _camera_fixture_exclusions(
+        camera_profile_payload,
+        camera_profile,
+    )
     nms_iou = float(
         _override(selected_overrides.nms_iou_threshold, values.get("nms_iou_threshold", 0.5))
     )
@@ -347,7 +430,63 @@ def person_config_from_mapping(
         rois=rois,
         nms_iou_threshold=nms_iou,
         nms_containment_threshold=nms_containment,
+        camera_profile=camera_profile,
+        fixture_exclusions=fixture_exclusions,
     )
+
+
+def _normalise_camera_profile(value: Any) -> str | None:
+    if value is None:
+        return None
+    profile = str(value).strip()
+    if not profile:
+        raise ValueError("Person camera profile must not be blank; use null for no profile.")
+    return profile
+
+
+def _camera_fixture_exclusions(
+    profile_payload: Mapping[str, Any] | None,
+    camera_profile: str | None,
+) -> tuple[PersonFixtureExclusionConfig, ...]:
+    if profile_payload is None:
+        return ()
+    assert camera_profile is not None
+    raw_exclusions = profile_payload.get("fixture_exclusions", ())
+    if not isinstance(raw_exclusions, Sequence) or isinstance(raw_exclusions, str | bytes):
+        raise ValueError(
+            f"Person camera profile '{camera_profile}' fixture_exclusions must be a sequence."
+        )
+    exclusions = tuple(
+        PersonFixtureExclusionConfig.from_mapping(item)
+        for item in raw_exclusions
+        if isinstance(item, Mapping)
+    )
+    if len(exclusions) != len(raw_exclusions):
+        raise ValueError(
+            f"Every fixture exclusion in person camera profile '{camera_profile}' must be a "
+            "mapping."
+        )
+    return exclusions
+
+
+def _camera_profile_payload(
+    person_section: Mapping[str, Any],
+    camera_profile: str | None,
+) -> Mapping[str, Any] | None:
+    raw_profiles = person_section.get("camera_profiles", {})
+    if not isinstance(raw_profiles, Mapping):
+        raise ValueError("detection.person_pipeline.camera_profiles must be a mapping.")
+    if camera_profile is None:
+        return None
+    if camera_profile not in raw_profiles:
+        available = ", ".join(sorted(str(name) for name in raw_profiles)) or "none"
+        raise ValueError(
+            f"Unknown person camera profile '{camera_profile}'. Available profiles: {available}."
+        )
+    profile_payload = raw_profiles[camera_profile]
+    if not isinstance(profile_payload, Mapping):
+        raise ValueError(f"Person camera profile '{camera_profile}' must be a mapping.")
+    return profile_payload
 
 
 def _configured_preset(

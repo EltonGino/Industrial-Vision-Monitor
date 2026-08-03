@@ -85,23 +85,41 @@ def test_absent_track_expires_once_and_expired_id_never_reconfirms() -> None:
     assert reused_result.newly_confirmed == 0
 
 
-def test_hits_after_confirmation_window_expire_without_confirmation() -> None:
+def test_sliding_window_can_confirm_after_sparse_anchored_window_passes() -> None:
     manager = TrackLifecycleManager(
-        minimum_hits=2,
-        confirmation_window_frames=1,
-        expiration_frames=5,
+        minimum_hits=4,
+        confirmation_window_frames=10,
+        expiration_frames=30,
     )
 
     manager.update([_track(4, 0)], frame_index=0)
-    late_track = _track(4, 2, hits=2)
-    late = manager.update([late_track], frame_index=2)
+    after_anchor = manager.update([_track(4, 12, hits=2)], frame_index=12)
+    manager.update([_track(4, 13, hits=3)], frame_index=13)
+    manager.update([_track(4, 14, hits=4)], frame_index=14)
+    confirmed_track = _track(4, 15, hits=5)
+    confirmed = manager.update([confirmed_track], frame_index=15)
 
-    assert late.tentative == ()
-    assert late.confirmed == ()
-    assert late.expired == (late_track,)
-    assert late.newly_confirmed == 0
-    assert late.newly_expired == 1
-    assert late_track.state is TrackState.EXPIRED
+    assert [track.track_id for track in after_anchor.tentative] == [4]
+    assert after_anchor.expired == ()
+    assert after_anchor.newly_expired == 0
+    assert confirmed.confirmed == (confirmed_track,)
+    assert confirmed.newly_confirmed == 1
+    assert confirmed_track.state is TrackState.CONFIRMED
+
+
+def test_backend_cumulative_hits_do_not_bypass_sliding_observation_window() -> None:
+    manager = TrackLifecycleManager(
+        minimum_hits=4,
+        confirmation_window_frames=10,
+        expiration_frames=30,
+    )
+
+    high_backend_hits = _track(8, 200, hits=178)
+    result = manager.update([high_backend_hits], frame_index=200)
+
+    assert result.tentative == (high_backend_hits,)
+    assert result.confirmed == ()
+    assert result.newly_confirmed == 0
 
 
 def test_confirmed_state_persists_after_confirmation_window() -> None:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from src.detection.base import Detection
 from src.ppe.rules import severity_for_event
 from src.rules.proximity import ProximityRuleEvaluator
@@ -26,8 +28,24 @@ class RuleEngine:
         tracks: list[Track],
         detections: list[Detection],
         frame_index: int,
+        *,
+        expired_tracks: Iterable[Track] = (),
+        expired_track_ids: Iterable[int] = (),
     ) -> list[dict[str, object]]:
+        expired = tuple(expired_tracks)
+        expired_ids = tuple(expired_track_ids)
         return [
-            *self.zone_evaluator.evaluate(tracks, frame_index),
-            *self.proximity_evaluator.evaluate(tracks, detections, frame_index),
+            *self.zone_evaluator.evaluate(
+                tracks,
+                frame_index,
+                expired_tracks=expired,
+                expired_track_ids=expired_ids,
+            ),
+            *self.proximity_evaluator.evaluate(
+                tracks,
+                detections,
+                frame_index,
+                expired_tracks=expired,
+                expired_track_ids=expired_ids,
+            ),
         ]

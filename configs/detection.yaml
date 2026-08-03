@@ -2,6 +2,9 @@ detection:
   # Mock mode remains the deterministic, offline default. Select yolo_world or
   # yolo_custom explicitly for real inference.
   active_detector: mock
+  # Real processing keeps person detection independent while selecting this
+  # closed-vocabulary specialist for PPE evidence.
+  ppe_detector_profile: ppe_specialist
   confidence_threshold: 0.50
   class_thresholds:
     person: 0.50
@@ -62,6 +65,183 @@ detection:
       - helmet
       - vest
     class_aliases: {}
+
+  # Promotion target for a locally fine-tuned model produced by the guarded
+  # PPE training workflow. Keep this disabled until the exact artifact has
+  # passed validation and the locked test split. Enabling it and selecting it
+  # through ppe_detector_profile is a deliberate deployment configuration
+  # change; training never edits this file or copies weights automatically.
+  ppe_local_finetuned:
+    type: yolo
+    enabled: false
+    model_path: models/ppe_detector.pt
+    model_sha256: null
+    allow_model_download: false
+    require_model_sha256: true
+    device: null
+    confidence_threshold: 0.35
+    image_size: 896
+    class_aliases: {}
+    required_classes:
+      - helmet
+      - vest
+      - gloves
+      - boots
+      - goggles
+      - no_helmet
+      - no_vest
+      - no_gloves
+      - no_boots
+      - no_goggles
+    output_classes:
+      - helmet
+      - vest
+      - gloves
+      - boots
+      - goggles
+      - no_helmet
+      - no_vest
+      - no_gloves
+      - no_boots
+      - no_goggles
+    absence_inference_items: []
+    # Conservative starting floors only. Replace these with thresholds chosen
+    # on the reviewed validation split before selecting this profile.
+    class_thresholds:
+      helmet: 0.35
+      vest: 0.35
+      gloves: 0.35
+      boots: 0.35
+      goggles: 0.35
+      no_helmet: 0.35
+      no_vest: 0.35
+      no_gloves: 0.35
+      no_boots: 0.35
+      no_goggles: 0.35
+
+  # Pinned PPE-specific weights. The hf:// reference is resolved lazily through
+  # huggingface-hub, and the downloaded file is verified before Ultralytics can
+  # load it. The specialist exposes explicit positive and negative labels for
+  # all five dashboard PPE items. Only those labels are allowed into profiling.
+  ppe_specialist:
+    type: yolo
+    enabled: true
+    model_path: hf://killuminati1/construction-ppe-yolov8/best.pt
+    model_revision: 06ce70134a78f31881e2f9a223719d60a0a9a6a9
+    model_sha256: 31ef3ca04a17cf545f3fcfc64c4af8993a41d52ccc460e82aff01d5354603533
+    allow_model_download: true
+    device: null
+    confidence_threshold: 0.35
+    image_size: 896
+    class_aliases:
+      glass: goggles
+      no glass: no_goggles
+      no glove: no_gloves
+    required_classes:
+      - helmet
+      - vest
+      - gloves
+      - boots
+      - goggles
+      - no_helmet
+      - no_vest
+      - no_gloves
+      - no_boots
+      - no_goggles
+    output_classes:
+      - helmet
+      - vest
+      - gloves
+      - boots
+      - goggles
+      - no_helmet
+      - no_vest
+      - no_gloves
+      - no_boots
+      - no_goggles
+    # Explicit negative labels are preferred. Absence-only inference stays off.
+    absence_inference_items: []
+    class_thresholds:
+      helmet: 0.35
+      # TE7 calibration retained repeated true vest evidence above this floor.
+      vest: 0.45
+      # This model produced isolated false-positive Glove boxes on the TE7
+      # fixture. Positive glove evidence therefore needs a stronger score;
+      # explicit No-Glove evidence remains available at the base threshold.
+      gloves: 0.65
+      boots: 0.35
+      goggles: 0.35
+      no_helmet: 0.35
+      # A stronger negative-vest floor reduces polarity flicker while the
+      # temporal guard remains the primary switch protection.
+      no_vest: 0.65
+      no_gloves: 0.35
+      no_boots: 0.35
+      no_goggles: 0.35
+
+  # Keep the previous specialist as an explicit QA baseline. It remains pinned,
+  # but it is not selected by normal real processing.
+  ppe_specialist_legacy:
+    type: yolo
+    enabled: true
+    model_path: hf://Hexmon/vyra-yolo-ppe-detection/best.pt
+    model_revision: 08895b33d95d2587423ebe4f7c1b9c41beebd642
+    model_sha256: 2b33d4d016f9751c5a25f4a72ce050e0a7e4e140b11c1669978d7154003a4f61
+    allow_model_download: true
+    device: null
+    confidence_threshold: 0.50
+    image_size: 640
+    required_classes:
+      - helmet
+      - vest
+      - gloves
+      - goggles
+      - no_helmet
+      - no_vest
+      - no_gloves
+      - no_goggles
+    output_classes:
+      - helmet
+      - vest
+      - gloves
+      - goggles
+      - no_helmet
+      - no_vest
+      - no_gloves
+      - no_goggles
+    absence_inference_items: []
+    class_thresholds:
+      helmet: 0.50
+      vest: 0.50
+      gloves: 0.50
+      goggles: 0.50
+      no_helmet: 0.50
+      no_vest: 0.50
+      no_gloves: 0.50
+      no_goggles: 0.50
+
+  # PPE is evaluated inside padded crops of confirmed person tracks. This makes
+  # small equipment occupy enough model pixels without changing person tracking.
+  # Full-frame PPE remains available for controlled comparisons but is disabled
+  # by default to avoid background PPE boxes and an extra inference view.
+  ppe_pipeline:
+    full_frame_enabled: false
+    batch_size: 4
+    image_size: 896
+    # No global override: inherit the specialist's base and per-class
+    # thresholds. Setting a value here intentionally replaces that calibration.
+    worker_crops:
+      enabled: true
+      padding_x_ratio: 0.20
+      padding_top_ratio: 0.20
+      padding_bottom_ratio: 0.20
+      min_person_width_px: 24
+      min_person_height_px: 80
+      max_crops_per_frame: 12
+    fusion:
+      iou_threshold: 0.55
+      containment_threshold: 0.85
+      provenance_limit: 8
 
   # Dedicated closed-vocabulary person profiles. Construction is lazy, so these
   # weights are downloaded only when a person pipeline selects the profile.
@@ -141,13 +321,32 @@ detection:
         nms_containment_threshold: 0.90
     # Add camera-specific normalized or pixel rectangle/polygon entries here.
     rois: []
+    # Fixture exclusions are opt-in and camera-scoped. They suppress only person
+    # boxes substantially covered by a known static fixture rectangle; selecting
+    # no camera profile leaves every detection untouched.
+    camera_profiles:
+      mendeley_te7:
+        fixture_exclusions:
+          - name: upper_left_machine_fixture
+            coordinate_mode: normalized
+            # Calibrated from 1920x1080 source footage. This covers the recurring
+            # x179-220/y130-197 false person while stopping before the nearby
+            # genuine worker beginning around x244.
+            rectangle: [0.091, 0.112, 0.1175, 0.195]
+            coverage_threshold: 0.80
+          - name: right_door_reflection
+            coordinate_mode: normalized
+            # Covers the recurring glass reflection near x1804-1902/y281-474
+            # while ending at the adjacent genuine worker's x1804 boundary.
+            rectangle: [0.94, 0.24, 0.995, 0.45]
+            coverage_threshold: 0.80
 
 tracking:
   # Explicit offline fallback. Select bytetrack for real tracking.
   active_tracker: simple_iou
   lifecycle:
-    # Require a short, non-consecutive evidence window before a tracker ID is
-    # allowed to create worker profiles or safety events.
+    # Require enough observations inside a sliding evidence window before a
+    # tracker ID is allowed to create worker profiles or safety events.
     minimum_hits: 4
     confirmation_window_frames: 10
     expiration_frames: 30

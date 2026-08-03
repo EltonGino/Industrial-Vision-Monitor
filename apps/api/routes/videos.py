@@ -1,19 +1,22 @@
 from __future__ import annotations
 
-from typing import Annotated, NoReturn
+from typing import Annotated, Literal, NoReturn
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from apps.api.schemas.video import (
+    AnnotationModeName,
     DetectionDiagnosticsResponse,
     DetectorName,
     EventsResponse,
+    IncidentsResponse,
     MetricsResponse,
     PersonPresetName,
     ProcessVideoResponse,
     ScreenshotsResponse,
     TrackerName,
+    TrackingDiagnosticsResponse,
     VideoStatusResponse,
     WorkersResponse,
 )
@@ -31,9 +34,11 @@ from apps.api.services.results import (
     ensure_results_ready,
     events_payload,
     get_results_repository,
+    incidents_payload,
     metrics_payload,
     screenshot_media_type,
     screenshots_payload,
+    tracking_diagnostics_payload,
     video_links,
     video_summary,
     workers_payload,
@@ -64,11 +69,13 @@ async def process_video_endpoint(
     person_preset: Annotated[PersonPresetName | None, Form()] = None,
     person_confidence: Annotated[float | None, Form(ge=0.0, le=1.0)] = None,
     person_image_size: Annotated[int | None, Form(ge=320, le=4096)] = None,
+    camera_profile: Annotated[Literal["none", "mendeley_te7"] | None, Form()] = None,
     enable_tiled_person_detection: Annotated[bool | None, Form()] = None,
     tile_size: Annotated[int | None, Form(ge=128, le=4096)] = None,
     tile_overlap: Annotated[float | None, Form(ge=0.0, le=0.9)] = None,
     enable_detection_diagnostics: Annotated[bool, Form()] = False,
     diagnostic_frame: Annotated[int | None, Form(ge=0, lt=MAX_FRAMES)] = None,
+    annotation_mode: Annotated[AnnotationModeName | None, Form()] = None,
 ) -> ProcessVideoResponse:
     try:
         suffix = video_extension(file.filename)
@@ -85,11 +92,13 @@ async def process_video_endpoint(
             "person_preset": person_preset.value if person_preset is not None else None,
             "person_confidence": person_confidence,
             "person_image_size": person_image_size,
+            "camera_profile": (camera_profile if camera_profile not in {None, "none"} else None),
             "enable_tiled_person_detection": enable_tiled_person_detection,
             "tile_size": tile_size,
             "tile_overlap": tile_overlap,
             "enable_detection_diagnostics": enable_detection_diagnostics or None,
             "diagnostic_frame": diagnostic_frame,
+            "annotation_mode": annotation_mode.value if annotation_mode is not None else None,
         }.items()
         if value is not None
     }
@@ -167,6 +176,29 @@ def get_video_metrics(video_id: str, repository: RepositoryDependency) -> dict[s
 def get_detection_diagnostics(video_id: str, repository: RepositoryDependency) -> dict[str, object]:
     try:
         return detection_diagnostics_payload(repository, video_id)
+    except ResultsNotReadyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RepositoryError as exc:
+        _raise_repository_http_error(exc)
+
+
+@router.get("/{video_id}/incidents", response_model=IncidentsResponse)
+def get_video_incidents(video_id: str, repository: RepositoryDependency) -> dict[str, object]:
+    try:
+        return incidents_payload(repository, video_id)
+    except ResultsNotReadyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RepositoryError as exc:
+        _raise_repository_http_error(exc)
+
+
+@router.get(
+    "/{video_id}/tracking-diagnostics",
+    response_model=TrackingDiagnosticsResponse,
+)
+def get_tracking_diagnostics(video_id: str, repository: RepositoryDependency) -> dict[str, object]:
+    try:
+        return tracking_diagnostics_payload(repository, video_id)
     except ResultsNotReadyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RepositoryError as exc:

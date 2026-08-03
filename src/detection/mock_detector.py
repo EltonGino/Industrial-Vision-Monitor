@@ -9,11 +9,15 @@ class MockDetector(Detector):
     """Deterministic local detector for Milestone 1 demos and tests.
 
     It creates two moving workers. Worker 1 is consistently missing a vest,
-    while Worker 2 has helmet and vest detections. This proves the worker-level
-    association and temporal alert flow without requiring model weights.
+    while Worker 2 has helmet and vest detections. The explicit no-vest signal
+    briefly abstains late in each cycle so the sample also demonstrates that a
+    current UNKNOWN observation does not erase a confirmed track conclusion.
     """
 
     name = "mock-detector"
+    # The mock emits an explicit negative class for its deterministic violation;
+    # detector silence is never used as negative PPE evidence.
+    absence_inference_items: tuple[str, ...] = ()
 
     def detect(self, frame: Any, frame_index: int) -> list[Detection]:
         width, height = _infer_frame_size(frame)
@@ -26,6 +30,15 @@ def mock_detections_for_frame(width: int, height: int, frame_index: int) -> list
     detections: list[Detection] = []
     worker_a = _person_box(width, height, start_x=0.14, step=frame_index * 3)
     detections.append(Detection("person", 0.94, worker_a, {"mock_worker": "A"}))
+    if frame_index % 42 not in {34, 35, 36}:
+        detections.append(
+            Detection(
+                "no_vest",
+                0.87,
+                _vest_box(worker_a),
+                {"track_hint": "A", "explicit_negative": True},
+            )
+        )
 
     if frame_index % 42 not in {18, 19, 20}:
         detections.append(Detection("helmet", 0.88, _helmet_box(worker_a), {"track_hint": "A"}))

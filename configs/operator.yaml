@@ -1,0 +1,19 @@
+incidents:
+  # These values are starting points and require calibration on representative footage.
+  merge_gap_frames: 15
+  merge_gap_seconds: 0.75
+  max_representative_screenshots: 3
+
+tracking_diagnostics:
+  enabled: true
+  short_track_max_frames: 12
+  probable_fragmentation_max_gap_frames: 20
+  probable_fragmentation_max_distance_ratio: 0.20
+  max_fragmentation_candidates: 100
+
+annotations:
+  mode: operator
+  show_current_observation: false
+  show_track_conclusion: true
+  show_unverified_items: false
+  max_label_lines: 3

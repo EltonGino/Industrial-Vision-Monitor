@@ -17,6 +17,11 @@ def test_ppe_rules_config_contains_required_status_values() -> None:
 
     assert config.required_items == ["helmet", "vest"]
     assert config.status_values == ["present", "missing", "unknown"]
+    assert config.present_frames_threshold == 3
+    assert config.present_window_frames == 5
+    assert config.missing_frames_threshold == 10
+    assert config.missing_window_frames == 15
+    assert config.polarity_switch_window_frames == 30
 
 
 def test_zone_config_contains_rule_thresholds() -> None:

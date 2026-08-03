@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,7 @@ from src.detection import (
     Detection,
     DetectionRequest,
     Detector,
+    PersonConfigOverrides,
     PersonDetectionPipeline,
     PersonPipelineConfig,
     PersonPresetName,
@@ -20,6 +21,7 @@ from src.detection import (
     PersonTileConfig,
     YoloDetector,
     person_class_aware_nms,
+    person_config_from_mapping,
     person_pipeline_from_config,
 )
 
@@ -95,7 +97,7 @@ def test_person_nms_keeps_complete_box_over_high_confidence_contained_fragment()
     assert forward.kept[0].metadata["nms_suppressed_count"] == 1
 
 
-def test_person_nms_does_not_use_containment_for_same_pass_people() -> None:
+def test_person_nms_keeps_ordinary_same_pass_nested_people() -> None:
     outer = _person(0.70, [0, 0, 100, 200], source_kind="full_frame", source_id="full")
     inner = _person(0.85, [20, 140, 80, 195], source_kind="full_frame", source_id="full")
 
@@ -106,6 +108,124 @@ def test_person_nms_does_not_use_containment_for_same_pass_people() -> None:
     )
 
     assert len(result.kept) == 2
+    assert result.removed == ()
+
+
+def test_person_nms_suppresses_same_pass_edge_aligned_upper_body_fragment() -> None:
+    complete = _person(
+        0.36,
+        [247, 99, 292, 213],
+        source_kind="full_frame",
+        source_id="full",
+    )
+    fragment = _person(
+        0.74,
+        [247, 101, 292, 158],
+        source_kind="full_frame",
+        source_id="full",
+    )
+
+    forward = person_class_aware_nms(
+        [fragment, complete],
+        iou_threshold=0.55,
+        containment_threshold=0.9,
+    )
+    reverse = person_class_aware_nms(
+        [complete, fragment],
+        iou_threshold=0.55,
+        containment_threshold=0.9,
+    )
+
+    assert [item.bbox for item in forward.kept] == [complete.bbox]
+    assert [item.bbox for item in reverse.kept] == [complete.bbox]
+    assert forward.removed[0].reason == "nms_containment_suppressed"
+    assert forward.removed[0].metadata["intersection_over_smaller"] == 1.0
+    assert forward.kept[0].metadata["nms_suppressed_count"] == 1
+
+
+def test_person_nms_suppresses_same_pass_corner_aligned_fragment() -> None:
+    complete = _person(
+        0.47,
+        [1738, 298, 1814, 505],
+        source_kind="full_frame",
+        source_id="full",
+    )
+    fragment = _person(
+        0.81,
+        [1780, 298, 1814, 408],
+        source_kind="full_frame",
+        source_id="full",
+    )
+
+    forward = person_class_aware_nms(
+        [fragment, complete],
+        iou_threshold=0.55,
+        containment_threshold=0.9,
+    )
+    reverse = person_class_aware_nms(
+        [complete, fragment],
+        iou_threshold=0.55,
+        containment_threshold=0.9,
+    )
+
+    assert [item.bbox for item in forward.kept] == [complete.bbox]
+    assert [item.bbox for item in reverse.kept] == [complete.bbox]
+    assert forward.removed[0].reason == "nms_containment_suppressed"
+    assert forward.removed[0].metadata["intersection_over_smaller"] == 1.0
+    assert forward.kept[0].metadata["nms_suppressed_count"] == 1
+
+
+def test_person_nms_keeps_same_pass_fragment_just_outside_corner_tolerance() -> None:
+    complete = _person(
+        0.47,
+        [1738, 298, 1814, 505],
+        source_kind="full_frame",
+        source_id="full",
+    )
+    near_corner = _person(
+        0.81,
+        [1780, 305, 1814, 408],
+        source_kind="full_frame",
+        source_id="full",
+    )
+
+    result = person_class_aware_nms(
+        [near_corner, complete],
+        iou_threshold=0.55,
+        containment_threshold=0.9,
+    )
+
+    assert {tuple(item.bbox) for item in result.kept} == {
+        tuple(complete.bbox),
+        tuple(near_corner.bbox),
+    }
+    assert result.removed == ()
+
+
+def test_person_nms_keeps_same_pass_nested_person_without_three_aligned_edges() -> None:
+    outer = _person(
+        0.70,
+        [200, 80, 300, 300],
+        source_kind="full_frame",
+        source_id="full",
+    )
+    nested = _person(
+        0.85,
+        [218, 85, 282, 190],
+        source_kind="full_frame",
+        source_id="full",
+    )
+
+    result = person_class_aware_nms(
+        [outer, nested],
+        iou_threshold=0.55,
+        containment_threshold=0.9,
+    )
+
+    assert {tuple(item.bbox) for item in result.kept} == {
+        tuple(outer.bbox),
+        tuple(nested.bbox),
+    }
     assert result.removed == ()
 
 
@@ -370,6 +490,126 @@ def test_person_factory_builds_selected_yolo_profile_without_loading_weights() -
     assert pipeline.detector._model is None
 
 
+def test_camera_fixture_exclusion_filters_full_tile_and_roi_after_mapping() -> None:
+    path = Path(__file__).parents[1] / "configs" / "detection.yaml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    person_section = document["detection"]["person_pipeline"]
+    person_section["presets"]["accuracy"]["tiling"] = {
+        "enabled": True,
+        "size": 960,
+        "overlap": 0.0,
+    }
+    person_section["presets"]["accuracy"]["roi_enabled"] = True
+    person_section["rois"] = [{"name": "inspection", "rectangle": [100, 100, 400, 400]}]
+    config = person_config_from_mapping(
+        document,
+        preset="accuracy",
+        overrides=PersonConfigOverrides(camera_profile="mendeley_te7"),
+    )
+    false_fixture = [179, 130, 220, 197]
+    real_worker = [244, 130, 293, 250]
+    detector = ScriptedDetector(
+        {
+            "full_frame": [
+                _person(0.8, false_fixture, source_kind="full_frame", source_id="full"),
+                _person(0.9, real_worker, source_kind="full_frame", source_id="full"),
+            ],
+            "tile_r000_c000": [
+                _person(0.81, false_fixture, source_kind="tile", source_id="local"),
+                _person(0.89, real_worker, source_kind="tile", source_id="local"),
+            ],
+            "inspection": [
+                _person(0.82, [79, 30, 120, 97], source_kind="roi", source_id="local"),
+                _person(0.88, [144, 30, 193, 150], source_kind="roi", source_id="local"),
+            ],
+        }
+    )
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+    result = PersonDetectionPipeline(detector, config).detect_detailed(frame, 258)
+
+    assert [item.bbox for item in result.person_detections] == [real_worker]
+    fixture_rejections = [
+        rejection for rejection in result.rejected if rejection.reason == "camera_exclusion_region"
+    ]
+    assert len(fixture_rejections) == 3
+    assert {item.metadata["source_kind"] for item in fixture_rejections} == {
+        "full_frame",
+        "tile",
+        "roi",
+    }
+    for rejection in fixture_rejections:
+        assert rejection.bbox == tuple(false_fixture)
+        assert rejection.metadata["camera_profile"] == "mendeley_te7"
+        assert rejection.metadata["exclusion_region"] == "upper_left_machine_fixture"
+        assert rejection.metadata["coverage"] == 1.0
+        assert rejection.metadata["coverage_threshold"] == 0.8
+        assert rejection.metadata["region_bbox"] == [174, 120, 226, 211]
+
+    no_profile = replace(config, camera_profile=None, fixture_exclusions=())
+    unfiltered = PersonDetectionPipeline(
+        ScriptedDetector(
+            {
+                "full_frame": [
+                    _person(
+                        0.8,
+                        false_fixture,
+                        source_kind="full_frame",
+                        source_id="full",
+                    )
+                ]
+            }
+        ),
+        no_profile,
+    ).detect_detailed(frame, 258)
+    assert [item.bbox for item in unfiltered.person_detections] == [false_fixture]
+    assert not any(item.reason == "camera_exclusion_region" for item in unfiltered.rejected)
+
+
+@pytest.mark.parametrize(
+    "reflection_bbox",
+    (
+        [1831, 285, 1902, 474],
+        [1804, 281, 1860, 429],
+    ),
+)
+def test_right_door_reflection_is_rejected_without_clipping_adjacent_worker(
+    reflection_bbox: list[int],
+) -> None:
+    path = Path(__file__).parents[1] / "configs" / "detection.yaml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    config = person_config_from_mapping(
+        document,
+        preset="balanced",
+        overrides=PersonConfigOverrides(camera_profile="mendeley_te7"),
+    )
+    adjacent_worker = [1708, 268, 1804, 513]
+    detector = ScriptedDetector(
+        {
+            "full_frame": [
+                _person(0.9, reflection_bbox, source_kind="full_frame", source_id="full"),
+                _person(0.8, adjacent_worker, source_kind="full_frame", source_id="full"),
+            ]
+        }
+    )
+
+    result = PersonDetectionPipeline(detector, config).detect_detailed(
+        np.zeros((1080, 1920, 3), dtype=np.uint8),
+        187,
+    )
+
+    assert [item.bbox for item in result.person_detections] == [adjacent_worker]
+    fixture_rejections = [
+        rejection for rejection in result.rejected if rejection.reason == "camera_exclusion_region"
+    ]
+    assert len(fixture_rejections) == 1
+    assert fixture_rejections[0].bbox == tuple(reflection_bbox)
+    assert fixture_rejections[0].metadata["exclusion_region"] == "right_door_reflection"
+    assert fixture_rejections[0].metadata["coverage"] == 1.0
+    assert fixture_rejections[0].metadata["coverage_threshold"] == 0.8
+    assert fixture_rejections[0].metadata["region_bbox"] == [1804, 259, 1911, 486]
+
+
 def test_pipeline_propagates_actionable_enabled_roi_resolution_failure() -> None:
     detector = ScriptedDetector({})
     roi = PersonROIConfig.from_mapping({"name": "wrong-camera", "rectangle": [500, 500, 600, 600]})
@@ -422,9 +662,7 @@ def test_crop_pass_rejection_boxes_are_reported_in_full_frame_coordinates() -> N
 def test_tiles_reject_internal_boundary_fragments_but_keep_frame_edge_people() -> None:
     detector = ScriptedDetector(
         {
-            "tile_r000_c000": [
-                _person(0.8, [10, 0, 50, 80], source_kind="tile", source_id="top")
-            ],
+            "tile_r000_c000": [_person(0.8, [10, 0, 50, 80], source_kind="tile", source_id="top")],
             "tile_r001_c001": [
                 _person(0.9, [20, 0, 60, 80], source_kind="tile", source_id="lower")
             ],

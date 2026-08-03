@@ -100,6 +100,8 @@ def test_upload_enqueues_isolated_run_and_serves_its_artifacts(
     assert accepted["status"] == "queued"
     assert accepted["links"]["screenshots"] == f"/videos/{video_id}/screenshots"
     assert accepted["links"]["detection_diagnostics"] == f"/videos/{video_id}/detection-diagnostics"
+    assert accepted["links"]["incidents"] == f"/videos/{video_id}/incidents"
+    assert accepted["links"]["tracking_diagnostics"] == (f"/videos/{video_id}/tracking-diagnostics")
     assert repository.upload_path(video_id, ".mp4").read_bytes() == b"video-content"
 
     summary = client.get(f"/videos/{video_id}")
@@ -122,6 +124,8 @@ def test_upload_enqueues_isolated_run_and_serves_its_artifacts(
     assert client.get(screenshot["url"]).content == b"jpeg-content"
     assert client.get(f"/videos/{video_id}/annotated-video").content == b"mp4-content"
     assert client.get(f"/videos/{video_id}/detection-diagnostics").status_code == 404
+    assert client.get(f"/videos/{video_id}/incidents").status_code == 404
+    assert client.get(f"/videos/{video_id}/tracking-diagnostics").status_code == 404
 
     assert client.get("/videos/another_run/events").status_code == 404
 
@@ -182,7 +186,20 @@ def test_background_service_passes_run_options_and_marks_completion(
         _write_json(kwargs["events_path"], {"events": []})
         _write_json(kwargs["workers_path"], {"workers": []})
         _write_json(kwargs["metrics_path"], {"video_id": kwargs["video_id"]})
-        return {"events": 0, "workers": 0}
+        _write_json(
+            kwargs["incidents_path"],
+            {
+                "schema_version": 1,
+                "video_id": kwargs["video_id"],
+                "raw_event_count": 0,
+                "incidents": [],
+            },
+        )
+        _write_json(
+            kwargs["tracking_diagnostics_path"],
+            {"video_id": kwargs["video_id"], "tracking_quality": {}},
+        )
+        return {"events": 0, "workers": 0, "incidents": 0}
 
     monkeypatch.setattr(processing, "process_video", fake_pipeline)
     processing.run_video_processing(
@@ -193,6 +210,7 @@ def test_background_service_passes_run_options_and_marks_completion(
         max_frames=2,
         processing_options={
             "person_preset": "accuracy",
+            "camera_profile": "mendeley_te7",
             "person_confidence": 0.12,
             "enable_tiled_person_detection": True,
         },
@@ -203,9 +221,17 @@ def test_background_service_passes_run_options_and_marks_completion(
     assert received["detector_name"] == "yolo"
     assert received["tracker_name"] == "bytetrack"
     assert received["screenshots_dir"] == repository.screenshots_dir(video_id)
+    assert received["incidents_path"] == repository.artifact_path(video_id, "incidents")
+    assert received["tracking_diagnostics_path"] == repository.artifact_path(
+        video_id, "tracking_diagnostics"
+    )
     assert received["person_preset"] == "accuracy"
+    assert received["camera_profile"] == "mendeley_te7"
     assert received["person_confidence"] == 0.12
     assert received["enable_tiled_person_detection"] is True
+    result = repository.read_status(video_id)["result"]
+    assert result["incidents_available"] is True
+    assert result["tracking_diagnostics_available"] is True
 
 
 def test_api_accepts_optional_person_controls_and_persists_them(
@@ -221,6 +247,7 @@ def test_api_accepts_optional_person_controls_and_persists_them(
         data={
             "detector": "yolo",
             "person_preset": "accuracy",
+            "camera_profile": "mendeley_te7",
             "person_confidence": "0.12",
             "person_image_size": "1280",
             "enable_tiled_person_detection": "true",
@@ -235,6 +262,7 @@ def test_api_accepts_optional_person_controls_and_persists_them(
     summary = client.get(f"/videos/{response.json()['video_id']}").json()
     assert summary["processing_options"] == {
         "person_preset": "accuracy",
+        "camera_profile": "mendeley_te7",
         "person_confidence": 0.12,
         "person_image_size": 1280,
         "enable_tiled_person_detection": True,
@@ -248,11 +276,101 @@ def test_api_accepts_optional_person_controls_and_persists_them(
     assert diagnostics.json()["schema_version"] == 1
 
 
+def test_incidents_route_validates_and_serves_run_scoped_artifact(
+    client: TestClient,
+    repository: LocalResultsRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("apps.api.routes.videos.run_video_processing", _successful_background_task)
+    response = client.post(
+        "/videos/process",
+        files={"file": ("camera.mp4", b"video-content", "video/mp4")},
+        data={"annotation_mode": "diagnostic"},
+    )
+    video_id = response.json()["video_id"]
+    _write_json(
+        repository.artifact_path(video_id, "incidents"),
+        {
+            "video_id": video_id,
+            "incidents": [
+                {
+                    "incident_id": "inc_000001",
+                    "incident_type": "missing_ppe",
+                    "severity": "high",
+                    "state": "active",
+                    "track_id": 4,
+                    "ppe_item": "vest",
+                    "start_frame": 8,
+                    "start_time_seconds": 0.8,
+                    "event_count": 1,
+                    "representative_screenshot_ids": ["evt_000001"],
+                    "raw_event_ids": ["evt_000001"],
+                }
+            ],
+        },
+    )
+
+    incidents = client.get(f"/videos/{video_id}/incidents")
+
+    assert incidents.status_code == 200
+    assert incidents.json()["incidents"][0]["ppe_item"] == "vest"
+    assert client.get("/videos/another_run/incidents").status_code == 404
+    assert client.get(f"/videos/{video_id}").json()["processing_options"] == {
+        "annotation_mode": "diagnostic"
+    }
+
+
+def test_incidents_route_returns_conflict_while_run_is_queued(
+    client: TestClient, repository: LocalResultsRepository
+) -> None:
+    upload_path, size = repository.write_upload(
+        "video_incidents_queued", ".mp4", io.BytesIO(b"video"), max_bytes=100
+    )
+    repository.create_run(
+        video_id="video_incidents_queued",
+        original_filename="queued.mp4",
+        stored_filename=upload_path.name,
+        content_type="video/mp4",
+        upload_size_bytes=size,
+        detector=None,
+        tracker=None,
+        max_frames=None,
+    )
+
+    assert client.get("/videos/video_incidents_queued/incidents").status_code == 409
+
+
 def test_api_rejects_invalid_person_control_bounds(client: TestClient) -> None:
     response = client.post(
         "/videos/process",
         files={"file": ("camera.mp4", b"video-content", "video/mp4")},
         data={"person_preset": "accuracy", "tile_overlap": "1.0"},
+    )
+
+    assert response.status_code == 422
+
+
+def test_api_omits_disabled_camera_profile(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("apps.api.routes.videos.run_video_processing", _successful_background_task)
+
+    response = client.post(
+        "/videos/process",
+        files={"file": ("camera.mp4", b"video-content", "video/mp4")},
+        data={"camera_profile": "none"},
+    )
+
+    assert response.status_code == 202
+    summary = client.get(f"/videos/{response.json()['video_id']}").json()
+    assert "camera_profile" not in summary["processing_options"]
+
+
+def test_api_rejects_unknown_camera_profile(client: TestClient) -> None:
+    response = client.post(
+        "/videos/process",
+        files={"file": ("camera.mp4", b"video-content", "video/mp4")},
+        data={"camera_profile": "another_camera"},
     )
 
     assert response.status_code == 422
@@ -296,3 +414,51 @@ def test_background_service_marks_failure_truthfully(
     assert "RuntimeError" in repository.processing_log_path(video_id).read_text(encoding="utf-8")
     assert client.get(f"/videos/{video_id}").json()["status"] == "failed"
     assert client.get(f"/videos/{video_id}/events").status_code == 409
+
+
+def test_background_service_rejects_invalid_incident_artifact(
+    repository: LocalResultsRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    video_id = "video_invalid_incidents"
+    upload_path, size = repository.write_upload(
+        video_id, ".mp4", io.BytesIO(b"video"), max_bytes=100
+    )
+    repository.create_run(
+        video_id=video_id,
+        original_filename="invalid.mp4",
+        stored_filename=upload_path.name,
+        content_type="video/mp4",
+        upload_size_bytes=size,
+        detector=None,
+        tracker=None,
+        max_frames=None,
+    )
+
+    def invalid_pipeline(**kwargs: Any) -> dict[str, object]:
+        _write_json(kwargs["events_path"], {"events": []})
+        _write_json(kwargs["workers_path"], {"workers": []})
+        _write_json(kwargs["metrics_path"], {"video_id": video_id})
+        _write_json(
+            kwargs["incidents_path"],
+            {
+                "schema_version": 1,
+                "video_id": video_id,
+                "raw_event_count": 1,
+                "incidents": [{"incident_id": "incomplete"}],
+            },
+        )
+        return {"events": 0, "workers": 0, "incidents": 1}
+
+    monkeypatch.setattr(processing, "process_video", invalid_pipeline)
+    processing.run_video_processing(
+        repository,
+        video_id,
+        detector_name=None,
+        tracker_name=None,
+        max_frames=None,
+    )
+
+    status = repository.read_status(video_id)
+    assert status["status"] == "failed"
+    assert "ValidationError" in status["error"]

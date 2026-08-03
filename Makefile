@@ -1,11 +1,21 @@
 SHELL := /bin/bash
 PYTHON_BIN := $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; else echo python3; fi)
 
-.PHONY: setup verify download-datasets dataset-dry-run download-samples check-dataset-access run-api run-web build-web process-sample extract-person-evaluation-frames evaluate-person-detection benchmark-person-detection test lint format check
+.PHONY: setup verify download-datasets dataset-dry-run download-samples \
+	check-dataset-access run-api run-web build-web process-sample \
+	extract-person-evaluation-frames evaluate-person-detection \
+	benchmark-person-detection extract-ppe-evaluation-frames \
+	evaluate-ppe-detection ablate-ppe export-ppe-training-dataset \
+	train-ppe-detector test lint format check
 
 PERSON_EXTRACT_ARGS ?=
 PERSON_EVAL_ARGS ?=
 PERSON_BENCHMARK_ARGS ?=
+PPE_EXTRACT_ARGS ?=
+PPE_EVAL_ARGS ?=
+PPE_ABLATION_ARGS ?=
+PPE_EXPORT_ARGS ?=
+PPE_TRAIN_ARGS ?=
 
 setup:
 	bash scripts/setup_env.sh
@@ -50,6 +60,21 @@ evaluate-person-detection:
 
 benchmark-person-detection:
 	$(PYTHON_BIN) scripts/benchmark_person_detection.py $(PERSON_BENCHMARK_ARGS)
+
+extract-ppe-evaluation-frames:
+	$(PYTHON_BIN) scripts/extract_ppe_evaluation_frames.py $(PPE_EXTRACT_ARGS)
+
+evaluate-ppe-detection:
+	$(PYTHON_BIN) scripts/evaluate_ppe_detection.py $(PPE_EVAL_ARGS)
+
+ablate-ppe:
+	$(PYTHON_BIN) scripts/evaluate_ppe_detection.py --all-variants $(PPE_ABLATION_ARGS)
+
+export-ppe-training-dataset:
+	$(PYTHON_BIN) scripts/export_ppe_training_dataset.py $(PPE_EXPORT_ARGS)
+
+train-ppe-detector:
+	$(PYTHON_BIN) scripts/train_ppe_detector.py $(PPE_TRAIN_ARGS)
 
 test:
 	$(PYTHON_BIN) -m pytest

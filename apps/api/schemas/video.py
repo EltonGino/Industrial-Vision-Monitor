@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field, RootModel
+from pydantic import BaseModel, Field, RootModel, model_validator
 
 
 class DetectorName(str, Enum):
@@ -30,6 +30,11 @@ class PersonPresetName(str, Enum):
     ACCURACY = "accuracy"
 
 
+class AnnotationModeName(str, Enum):
+    OPERATOR = "operator"
+    DIAGNOSTIC = "diagnostic"
+
+
 class ProcessingStatus(str, Enum):
     QUEUED = "queued"
     PROCESSING = "processing"
@@ -45,6 +50,8 @@ class VideoLinks(BaseModel):
     screenshots: str
     annotated_video: str
     detection_diagnostics: str
+    incidents: str
+    tracking_diagnostics: str
 
 
 class ProcessVideoResponse(BaseModel):
@@ -85,6 +92,53 @@ class MetricsResponse(RootModel[dict[str, Any]]):
 
 class DetectionDiagnosticsResponse(RootModel[dict[str, Any]]):
     """Optional bounded diagnostics artifact for a completed processing run."""
+
+
+class TrackingDiagnosticsResponse(RootModel[dict[str, Any]]):
+    """Anonymous track-continuity diagnostics for a completed processing run."""
+
+
+class IncidentState(str, Enum):
+    PENDING = "pending"
+    ACTIVE = "active"
+    RESOLVED = "resolved"
+    CLOSED = "closed"
+
+
+class IncidentRecord(BaseModel):
+    incident_id: str = Field(min_length=1)
+    incident_type: str = Field(min_length=1)
+    severity: str = Field(min_length=1)
+    state: IncidentState
+    track_id: int | None = None
+    ppe_item: str | None = None
+    zone_name: str | None = None
+    vehicle_class: str | None = None
+    start_frame: int = Field(ge=0)
+    end_frame: int | None = Field(default=None, ge=0)
+    start_time_seconds: float = Field(ge=0.0)
+    end_time_seconds: float | None = Field(default=None, ge=0.0)
+    duration_seconds: float | None = Field(default=None, ge=0.0)
+    event_count: int = Field(ge=1)
+    representative_screenshot_ids: list[str] = Field(default_factory=list)
+    raw_event_ids: list[str] = Field(default_factory=list)
+    resolution_reason: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_timeline(self) -> IncidentRecord:
+        if self.end_frame is not None and self.end_frame < self.start_frame:
+            raise ValueError("incident end_frame cannot precede start_frame")
+        if self.end_time_seconds is not None and self.end_time_seconds < self.start_time_seconds:
+            raise ValueError("incident end_time_seconds cannot precede start_time_seconds")
+        return self
+
+
+class IncidentsResponse(BaseModel):
+    schema_version: int = Field(default=1, ge=1)
+    video_id: str
+    raw_event_count: int = Field(default=0, ge=0)
+    incidents: list[IncidentRecord] = Field(default_factory=list)
 
 
 class ScreenshotMetadata(BaseModel):

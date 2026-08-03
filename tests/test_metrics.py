@@ -81,3 +81,47 @@ def test_metrics_separate_cumulative_track_ids_from_peak_visible_tracks() -> Non
     assert metrics.confirmed_track_ids_total == 3
     assert metrics.total_workers_detected == 3
     assert metrics.peak_confirmed_tracks == 2
+
+
+def test_metrics_keep_raw_events_separate_from_operator_incidents() -> None:
+    metrics = summarize_metrics(
+        video_id="video",
+        input_path="input.mp4",
+        annotated_video_path=None,
+        frame_count=10,
+        source_fps=10,
+        elapsed_seconds=1,
+        detector="mock",
+        tracker="iou",
+        workers=[],
+        events=[],
+        incidents=[
+            {
+                "incident_type": "missing_ppe",
+                "severity": "high",
+                "state": "active",
+                "ppe_item": "vest",
+            },
+            {
+                "incident_type": "restricted_zone_occupancy",
+                "severity": "high",
+                "state": "resolved",
+            },
+            {
+                "incident_type": "dwell_violation",
+                "severity": "medium",
+                "state": "pending",
+            },
+        ],
+        tracking_quality={"probable_fragmentation_count": 2, "identity_switches": None},
+    )
+
+    assert metrics.events_total == 0
+    assert metrics.total_incidents == metrics.incidents_total == 3
+    assert metrics.active_incidents == 1
+    assert metrics.confirmed_missing_ppe_incidents == 1
+    assert metrics.restricted_zone_incidents == 1
+    assert metrics.tracking_quality == {
+        "probable_fragmentation_count": 2,
+        "identity_switches": None,
+    }
